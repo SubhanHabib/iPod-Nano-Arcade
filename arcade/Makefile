@@ -7,7 +7,7 @@ BUILD ?= build
 EXTRA_CFLAGS := -I.. -I$(BUILD)
 include $(NANO_SDK)/sdk/hb_app.mk
 
-CORES := ../../nano-genesis/build/nano_genesis.reloc.elf ../pocket/build/pocket.reloc.elf $(ROOT)/build/nano-gpsp/advance/advance.reloc.elf ../ps1/build/ps1.reloc.elf ../advance/build/advance.reloc.elf
+CORES := ../../nano-genesis/build/nano_genesis.reloc.elf ../pocket/build/pocket.reloc.elf $(ROOT)/build/nano-gpsp/advance/advance.reloc.elf ../ps1/build/ps1.reloc.elf ../picodrive/build/picodrive.reloc.elf ../advance/build/advance.reloc.elf
 $(BUILD)/cores.h: $(CORES) $(CORES:.reloc.elf=.hbapp) ../advance/build/constructors.stamp pack-cores.py | $(BUILD)
 	$(PYTHON) pack-cores.py $(BUILD) $(CORES)
 $(BUILD)/$(APP_NAME).reloc.elf: $(BUILD)/cores.h ../module.h ../video.h video-gl.h

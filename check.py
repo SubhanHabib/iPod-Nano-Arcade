@@ -20,7 +20,7 @@ from unicorn.arm_const import (
 ROOT = Path(__file__).resolve().parent
 REGS = [UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3]
 BASE, SHARED, FB, HEAP, STOP = 0x1000000, 0x2000000, 0x2200000, 0x3000000, 0x6000000
-NAME = {"pocket": "Pocket", "advance": "Advance", "ps1": "PS1 Lab", "genesis": "Genesis"}
+NAME = {"pocket": "Pocket", "advance": "Advance", "ps1": "PS1 Lab", "genesis": "Genesis", "picodrive": "PicoDrive"}
 
 
 class Machine:

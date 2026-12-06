@@ -49,6 +49,7 @@ class GLPanel:
             "glBufferData": "iiBi",
             "glBufferSubData": "iiiB",
             "glTexImage2D": "iiiiiiiiB",
+            "glTexSubImage2D": "iiiiiiiiB",
             "glGetError": "",
         }
         for name, sig in specs.items():
@@ -83,6 +84,8 @@ class GLPanel:
                         length = (
                             words[3] * words[4] * (2 if words[7] == 0x8363 else 4)
                             if name == "glTexImage2D"
+                            else words[4] * words[5] * (2 if words[7] == 0x8363 else 4)
+                            if name == "glTexSubImage2D"
                             else words[2]
                             if name == "glBufferSubData"
                             else words[1]

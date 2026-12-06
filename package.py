@@ -14,7 +14,7 @@ sdk = Path(os.environ.get("NANO_SDK", project.parent / "iPodNanoAndroid/.cache/n
 out = root / "build"
 out.mkdir(exist_ok=True)
 selected = sys.argv[1:] or ["pocket", "advance", "ps1", "arcade"]
-assert all(name in ("pocket", "advance", "ps1", "arcade", "n64", "crash", "beach-test", "pocket-test") for name in selected)
+assert all(name in ("pocket", "advance", "ps1", "arcade", "picodrive", "n64", "crash", "beach-test", "pocket-test") for name in selected)
 if "arcade" in selected:
     subprocess.run(["make", "-C", str(root / "arcade"), f"PYTHON={sys.executable}"], check=True)
 with tempfile.TemporaryDirectory() as tmp:
@@ -40,7 +40,7 @@ if not sys.argv[1:]:
             with zipfile.ZipFile(out / "arcade.zip") as source:
                 for path in source.namelist():
                     bundle.writestr("Apps/" + path, source.read(path))
-            for core in ("genesis", "pocket", "advance", "ps1", "vba"):
+            for core in ("genesis", "pocket", "advance", "ps1", "picodrive", "vba"):
                 bundle.write(root / "arcade/build" / (core + ".hbapp"), f"Apps/Arcade.nanoapp/{core}.hbapp")
             for path in ("Genesis", "Pocket", "Advance", "PS1"):
                 bundle.writestr(f"Data/{path}/", b"")
@@ -63,6 +63,11 @@ if not sys.argv[1:]:
                 (project / ".deps/nano-newlib/usr/share/doc/libnewlib-dev/copyright", "Newlib"),
                 (root / "ps1/retail/third-party.txt", "Miniz-and-Libretro"),
                 (project / ".deps/nano-openlibm/LICENSE.md", "OpenLibm"),
+                (project / ".deps/nano-picodrive/COPYING", "PicoDrive"),
+                (project / ".deps/nano-picodrive/AUTHORS", "PicoDrive-Authors"),
+                (project / ".deps/nano-picodrive/cpu/cyclone/License.txt", "Cyclone"),
+                (project / ".deps/nano-picodrive/cpu/cyclone/License-GPLv2.txt", "Cyclone-GPLv2"),
+                (root / "picodrive/DrZ80-LICENSE.txt", "DrZ80"),
             ]:
                 bundle.write(file, "Licences/" + name + ".txt")
         pending.replace(out / "NanoArcade.zip")

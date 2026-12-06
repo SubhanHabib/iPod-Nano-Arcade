@@ -27,6 +27,7 @@ static const struct {
     {"Game Boy / Color", BUNDLE "pocket.hbapp", "/Data/Pocket/graphics.txt", POCKET_HASH, true},
     {"Game Boy Advance", BUNDLE "advance.hbapp", "/Data/Advance/graphics.txt", ADVANCE_HASH, false},
     {"PlayStation", BUNDLE "ps1.hbapp", "/Data/PS1/graphics.txt", PS1_HASH, true},
+    {"Genesis (PicoDrive)", BUNDLE "picodrive.hbapp", "/Data/Genesis/graphics.txt", PICODRIVE_HASH, false},
 };
 enum { COUNT = sizeof(systems) / sizeof(systems[0]), FIRST_ROW = 58, ROW_HEIGHT = 64 };
 static int panel_w,panel_h;
@@ -60,8 +61,8 @@ static void art(const art_t *a,int x,int y,uint32_t full,uint32_t mid,uint32_t l
         if (v) arcade_gl.dot(x+i,y+j,(v==3?full:v==2?mid:light)|0xff000000u);
     }
 }
-static const art_t *const system_text[]={&t_genesis,&t_gameboy,&t_advance,&t_playstation};
-static const art_t *const system_icon[]={&i_genesis,&i_gameboy,&i_advance,&i_playstation};
+static const art_t *const system_text[]={&t_genesis,&t_gameboy,&t_advance,&t_playstation,&t_picodrive};
+static const art_t *const system_icon[]={&i_genesis,&i_gameboy,&i_advance,&i_playstation,&i_genesis};
 static void nav_bar(const art_t *title,bool settings_link) {
     int w=panel_w;
     fill(0,0,w,54,0xf7f7f7);
@@ -98,7 +99,7 @@ static void picker(const char *message) {
     for (int i = 0; i < COUNT; ++i) row(i,system_icon[i],system_text[i],0,i==pressed);
 #ifdef VBA_HASH
     art(&t_goodboy,16,FIRST_ROW+COUNT*ROW_HEIGHT+20,0x007aff,0x007aff,0xb0b0b0);
-    if (message) label(10, 368, message, 1, 0x000000);
+    if (message) label(10, FIRST_ROW + COUNT * ROW_HEIGHT + 44, message, 1, 0x000000);
 #else
     if (message) label(10, FIRST_ROW + COUNT * ROW_HEIGHT + 16, message, 1, 0x3a3a3c);
 #endif
@@ -219,7 +220,7 @@ static void dispatch(const hb_spoint_t *touch) {
             touch->y < FIRST_ROW + ROW_HEIGHT * COUNT)
             index = (touch->y - FIRST_ROW) / ROW_HEIGHT;
 #ifdef VBA_HASH
-        if (touch->x >= 0 && touch->x < panel_w && touch->y >= 310 && touch->y < 357) index = COUNT;
+        if (touch->x >= 0 && touch->x < panel_w && touch->y >= FIRST_ROW + COUNT * ROW_HEIGHT && touch->y < FIRST_ROW + COUNT * ROW_HEIGHT + 47) index = COUNT;
 #endif
         if (pressed != index) {
             pressed = index;
@@ -242,7 +243,7 @@ void gl_app_frame(int w,int h,uint32_t frame) {
     panel_w=w; panel_h=h;
     arcade_gl_frame(w,h);
 #ifdef NANO_BEACH_TEST
-    if (first) open_system(COUNT - 1);
+    if (first) open_system(3); /* PlayStation */
 #else
     if (first) picker(0);
 #endif

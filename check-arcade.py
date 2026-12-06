@@ -8,8 +8,8 @@ from elftools.elf.elffile import ELFFile
 from PIL import Image
 from check import Machine, ROOT, FB, SHARED
 
-CORES = ("genesis", "pocket", "advance", "ps1")
-FOLDERS = ("Genesis", "Pocket", "Advance", "PS1")
+CORES = ("genesis", "pocket", "advance", "ps1", "picodrive")
+FOLDERS = ("Genesis", "Pocket", "Advance", "PS1", "Genesis")
 
 
 class Disk(dict):

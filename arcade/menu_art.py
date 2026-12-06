@@ -13,7 +13,8 @@ OUT = Path(__file__).with_name("menu_art.h")
 TEXT = {  # name: (string, size, bold)
     "t_arcade": ("Arcade", 22, True), "t_settings_title": ("Settings", 20, True),
     "t_settings": ("Settings", 15, False),
-    "t_genesis": ("Genesis", 17, False), "t_gameboy": ("Game Boy", 17, False),
+    "t_genesis": ("Genesis", 17, False), "t_picodrive": ("Genesis (PicoDrive)", 17, False),
+    "t_gameboy": ("Game Boy", 17, False),
     "t_advance": ("Game Boy Advance", 17, False), "t_playstation": ("PlayStation", 17, False),
     "t_showfps": ("Show FPS", 17, False), "t_on": ("On", 17, False), "t_off": ("Off", 17, False),
     "t_back": ("Back", 17, False), "t_goodboy": ("Goodboy FPS test", 15, False),

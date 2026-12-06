@@ -1,4 +1,4 @@
-"""Package the four fixed entry points and bind their SDK checksums to Arcade."""
+"""Package the fixed entry points and bind their SDK checksums to Arcade."""
 from pathlib import Path
 import struct
 import sys
@@ -7,8 +7,8 @@ from elftools.elf.elffile import ELFFile
 output, *cores = map(Path, sys.argv[1:])
 
 checksums = []
-names = ["genesis", "pocket", "advance", "ps1"]
-if len(cores) == 5:
+names = ["genesis", "pocket", "advance", "ps1", "picodrive"]
+if len(cores) == 6:
     names.append("vba")
 for name, elf in zip(names, cores, strict=True):
     payload = output / f"{name}.hbapp"
