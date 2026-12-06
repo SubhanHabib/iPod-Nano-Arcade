@@ -229,7 +229,7 @@ void nano_gl_flip(void) {
    }
    if (x1 < sx || y1 < sy || x0 >= sx + sw || y0 >= sy + sh) continue;
    memcpy(ov + n, t, 3 * sizeof(*t));
-   n += 3;
+   for (int k = 0; k < 3; ++k, ++n) { ov[n].x += ARCADE_GL_ORIGIN; ov[n].y += ARCADE_GL_ORIGIN; }
   }
   if (n == first) continue;
   if (nb && ob[nb - 1].key == in->key && ob[nb - 1].version == in->version) ob[nb - 1].count += n - first;

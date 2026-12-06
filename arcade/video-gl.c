@@ -282,8 +282,8 @@ static void draw_triangles(void) {
     if (!tri_vbo) glGenBuffers(1, &tri_vbo);
     /* Affine map from PS1 VRAM to clip space, including the landscape rotation. */
     float ax = tri_out[1] / (float)tri_src[2], ay = tri_out[2] / (float)tri_src[3];
-    float px_x = ax, px_c = tri_out[0] - tri_src[0] * ax;  /* panel x before rotation */
-    float py_y = ay, py_c = -tri_src[1] * ay;              /* panel y before rotation */
+    float px_x = ax, px_c = tri_out[0] - (tri_src[0] + ARCADE_GL_ORIGIN) * ax;  /* panel x before rotation */
+    float py_y = ay, py_c = -(tri_src[1] + ARCADE_GL_ORIGIN) * ay;              /* panel y before rotation */
     GLfloat m[16] = {0};
     m[10] = 1; m[15] = 1;
     float sxn = 2.0f / panel_w, syn = -2.0f / panel_h;
