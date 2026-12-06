@@ -11,6 +11,13 @@
 
 static uint8_t small_heap[64 * 1024] __attribute__((aligned(8)));
 static size_t used, failed_request;
+static uint32_t heap_blocks, heap_bytes, heap_peak, heap_largest_request;
+uint32_t retail_heap_blocks(void) { return heap_blocks; }
+uint32_t retail_heap_bytes(void) { return heap_bytes; }
+uint32_t retail_heap_peak(void) { return heap_peak; }
+uint32_t retail_heap_largest_request(void) { return heap_largest_request; }
+uint32_t retail_small_used(void) { return used; }
+uint32_t retail_small_size(void) { return sizeof(small_heap); }
 static uint32_t largest_at_failure, free_at_failure;
 /* Longer gameplay slices leave more time between NanoApps input callbacks. */
 #ifndef NANO_PS1_GAMEPLAY_SLICE_US
@@ -70,6 +77,10 @@ static void *large_alloc(size_t n) {
             break;
         blocks[i].ptr = p;
         blocks[i].size = n;
+        ++heap_blocks;
+        heap_bytes += n;
+        if (heap_bytes > heap_peak) heap_peak = heap_bytes;
+        if (n > heap_largest_request) heap_largest_request = n;
         return p;
     }
     exhausted(n);
@@ -89,6 +100,8 @@ void __wrap_free(void *p) {
         if (blocks[i].ptr != p)
             continue;
         blocks[i].ptr = NULL;
+        --heap_blocks;
+        heap_bytes -= blocks[i].size;
         hb_os_free(p);
         return;
     }
@@ -118,12 +131,17 @@ static void *native_arena;
 #ifdef NANO_PAL_PAGES
 #include "../native/pal/runtime.h"
 #endif
+static uint32_t native_bytes, pages_bytes;
+uint32_t retail_native_bytes(void) { return native_bytes; }
+uint32_t retail_pages_bytes(void) { return pages_bytes; }
 static void load_optional_blocks(void) {
     extern const void *nano_native_image(void);
     const void *packed = nano_native_image();
     if (!packed) return;
+    uint32_t before = hb_os_heap_free();
     const struct nano_block *(*entry)(void) = hb_reloc_load(packed, hb_os_alloc, &native_arena);
     if (entry) nano_native_table = entry();
+    native_bytes = before - hb_os_heap_free();
 }
 static int release_blocks(void) {
 #ifdef NANO_PAL_PAGES
@@ -138,6 +156,7 @@ static int release_blocks(void) {
             hb_os_free(blocks[i].ptr);
             blocks[i].ptr = NULL;
         }
+    heap_blocks = heap_bytes = native_bytes = 0;
     return 1;
 }
 void _exit(int status) {
@@ -155,7 +174,9 @@ int _getpid(void) { return 1; }
 bool retail_init_arena(const char *path) {
     hb_shared->prepare_unload = release_blocks;
 #ifdef NANO_PAL_PAGES
+    uint32_t before_pages = hb_os_heap_free();
     nano_pages_open();
+    pages_bytes = before_pages - hb_os_heap_free();
 #endif
     if (!setjmp(escape) && retail_boot(path)) {
         load_optional_blocks();

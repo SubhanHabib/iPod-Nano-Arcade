@@ -28,8 +28,9 @@ plugins/dfsound/arm_utils.o: $(PORT)/pcsx.mk
 # gpulib allocates only its guarded VRAM through these two functions.
 plugins/gpulib/gpu.o: CFLAGS += -Dcalloc=nano_vram_calloc -Dfree=nano_vram_free
 plugins/gpulib/gpu.o: $(PORT)/pcsx.mk
-frontend/libretro-nano.c: frontend/libretro.c $(PORT)/scanout.patch
+frontend/libretro-nano.c: frontend/libretro.c $(PORT)/scanout.patch $(PORT)/pcsx.mk
 	patch -s -o $@ $< < $(PORT)/scanout.patch
+	perl -pi -e 's/^   bgr_to_fb_func \*bgr_to_fb = pl_rearmed_cbs.cspace_blit;/   { extern int nano_gl_mode; extern void nano_gl_flip(void); if (nano_gl_mode) { nano_gl_flip(); vout_fb_dirty = 1; return; } }\n$$&/' $@
 frontend/libretro.o: frontend/libretro-nano.c $(PORT)/pcsx.mk
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DHAVE_NO_LANGEXTRA -c frontend/libretro-nano.c -o $@
 libpcsxcore/psxinterpreter-nano.c: libpcsxcore/psxinterpreter.c $(PORT)/cpu-slice.patch
@@ -39,10 +40,13 @@ libpcsxcore/psxinterpreter.o: libpcsxcore/psxinterpreter-nano.c $(PORT)/nano-pol
 libpcsxcore/database.o: $(PORT)/pcsx.mk
 plugins/dfxvideo/soft-nano.c: plugins/dfxvideo/soft.c $(PORT)/dither.patch
 	patch -s -o $@ $< < $(PORT)/dither.patch
-plugins/dfxvideo/gpulib_if-nano.c: plugins/dfxvideo/gpulib_if.c
-	sed 's/^#include "soft\.c"/#include "soft-nano.c"/' $< > $@
-plugins/dfxvideo/gpulib_if.o: plugins/dfxvideo/gpulib_if-nano.c plugins/dfxvideo/soft-nano.c $(PORT)/pcsx.mk
-	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -mthumb -mtune=cortex-a5 -c plugins/dfxvideo/gpulib_if-nano.c -o $@
+plugins/dfxvideo/gpulib_if-nano.c: plugins/dfxvideo/gpulib_if.c $(PORT)/pcsx.mk
+	perl -pe 's/^#include "soft\.c"/#include "soft-nano.c"/;' \
+	    -e 's/^#include "prim\.c"/$$&\n#include "nano-gl-capture.h"/;' \
+	    -e '$$c = 1 if /^void renderer_update_caches/; if ($$c && /^\{$$/) { $$_ .= "  nano_gl_vram_written(x, y, w, h);\n"; $$c = 0 }' \
+	    -e 's/^    primTableJ\[cmd\]\(\(void \*\)list\);/    if (!nano_gl_capture(cmd, list)) primTableJ[cmd]((void *)list);/' $< > $@
+plugins/dfxvideo/gpulib_if.o: plugins/dfxvideo/gpulib_if-nano.c plugins/dfxvideo/soft-nano.c $(PORT)/nano-gl-capture.h $(PORT)/nano-gl.h $(PORT)/pcsx.mk
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(PORT) -O2 -mthumb -mtune=cortex-a5 -c plugins/dfxvideo/gpulib_if-nano.c -o $@
 libpcsxcore/sio-nano.c: libpcsxcore/sio.c $(PORT)/memory-card.patch
 	patch -s -o $@ $< < $(PORT)/memory-card.patch
 libpcsxcore/sio.o: libpcsxcore/sio-nano.c $(PORT)/pcsx.mk

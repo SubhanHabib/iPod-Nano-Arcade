@@ -51,6 +51,9 @@ class GLPanel:
             "glTexImage2D": "iiiiiiiiB",
             "glTexSubImage2D": "iiiiiiiiB",
             "glGetError": "",
+            "glLoadMatrixf": "M",
+            "glScalef": "fff",
+            "glAlphaFunc": "if",
         }
         for name, sig in specs.items():
             if name not in machine.syms:
@@ -74,6 +77,8 @@ class GLPanel:
                         args.append(C.c_double(value) if name == "glOrthof" else C.c_float(value))
                     elif kind == "P":
                         args.append(C.c_void_p(x))
+                    elif kind == "M":
+                        args.append((C.c_float * 16).from_buffer_copy(mu.mem_read(x, 64)))
                     elif kind == "D":
                         args.append((C.c_uint * words[0]).from_buffer_copy(mu.mem_read(x, 4 * words[0])))
                     elif kind == "O":
@@ -82,7 +87,7 @@ class GLPanel:
                         outputs.append((x, buf))
                     else:
                         length = (
-                            words[3] * words[4] * (2 if words[7] == 0x8363 else 4)
+                            words[3] * words[4] * (2 if words[7] in (0x8363, 0x8034) else 4)
                             if name == "glTexImage2D"
                             else words[4] * words[5] * (2 if words[7] == 0x8363 else 4)
                             if name == "glTexSubImage2D"
