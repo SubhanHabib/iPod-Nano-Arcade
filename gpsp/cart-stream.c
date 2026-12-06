@@ -85,7 +85,15 @@ const char *gpsp_cart_open(size_t *size) {
     return NULL;
 }
 
+static bool cart_read_body(size_t offset, void *dest, size_t length);
+/* Cart reads (gpSP ROM page swaps) count as disc time in frame-timing.txt. */
 bool gpsp_cart_read(size_t offset, void *dest, size_t length) {
+    uint32_t start = hb_time_uptime_us();
+    bool ok = cart_read_body(offset, dest, length);
+    if (nano_video && nano_video->add_time) nano_video->add_time(ARCADE_TIME_DISC, hb_time_uptime_us() - start);
+    return ok;
+}
+static bool cart_read_body(size_t offset, void *dest, size_t length) {
     if (rom) { memcpy(dest, rom + offset, length); return true; }
     if (!nano_disc_open(path)) return false;
     bool ok = true;

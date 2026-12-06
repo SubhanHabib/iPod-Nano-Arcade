@@ -157,7 +157,7 @@ static void open_system(int index) {
         picker(message);
         return;
     }
-    arcade_gl_select(systems[index].graphics_log, systems[index].rgba_tiles);
+    arcade_gl_select(systems[index].graphics_log, systems[index].rgba_tiles, systems[index].title);
     game_frame = entry(0,panel_w,panel_h,hb_shared,video);
     game_unload = hb_shared->prepare_unload;
     hb_shared->prepare_unload = unload;

@@ -36,6 +36,7 @@ static GLuint native_texture;
 static int tile_alloc[GAME_ROWS * GAME_COLS]; /* allocated pitch per tile, 0 = none */
 static int native_stride;
 static bool use_native, try_native, rgba_tiles, finish_probe;
+static GLenum tile_type = GL_UNSIGNED_BYTE;
 static uint32_t tile_hash[GAME_ROWS * GAME_COLS];
 static uint32_t game_draw_us, controls_us, finish_us, tiles_uploaded;
 static const char *graphics_log;
@@ -62,7 +63,18 @@ static uint32_t rgba565(unsigned p) {
     return 0xff000000u | ((b << 3 | b >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (r << 3 | r >> 2);
 }
 
-void arcade_gl_select(const char *log_path, bool use_rgba_tiles) {
+/* Path of a file beside graphics.txt; false if it does not fit. */
+static bool sibling(const char *log_path, const char *name, char *out, int size) {
+    int dir = 0, n = (int)strlen(name) + 1;
+    for (int i = 0; log_path[i]; ++i)
+        if (log_path[i] == '/') dir = i + 1;
+    if (dir + n > size) return false;
+    memcpy(out, log_path, dir);
+    memcpy(out + dir, name, n);
+    return true;
+}
+static void timing_open(const char *log_path, const char *core_name);
+void arcade_gl_select(const char *log_path, bool use_rgba_tiles, const char *core_name) {
     rgba_tiles = use_rgba_tiles;
     if (rgba_tiles && !rgba_high[0]) {
         for (unsigned i=0; i<256; ++i) {
@@ -72,20 +84,21 @@ void arcade_gl_select(const char *log_path, bool use_rgba_tiles) {
     }
     graphics_log = log_path;
     last_upload_mode = NULL;
-    /* gl-finish.txt beside graphics.txt: read one pixel after drawing, which
-       waits for the GPU, so wait_us then excludes GPU time. */
     finish_probe = false;
-    if (log_path) {
-        char path[64];
-        int dir = 0;
-        for (int i = 0; log_path[i]; ++i)
-            if (log_path[i] == '/') dir = i + 1;
-        if (dir + 14 <= (int)sizeof(path)) {
-            memcpy(path, log_path, dir);
-            memcpy(path + dir, "gl-finish.txt", 14);
-            finish_probe = hb_fs_exists(path);
-        }
+    tile_type = GL_UNSIGNED_BYTE;
+    if (!log_path) return;
+    char path[64];
+    /* gl-finish.txt: read one pixel after drawing, which waits for the GPU,
+       so wait_us then excludes GPU time. */
+    finish_probe = sibling(log_path, "gl-finish.txt", path, sizeof(path)) && hb_fs_exists(path);
+    /* gl-texture.txt holding 4444 or 5551: 16-bit GL_RGBA game tiles. */
+    char mode[8] = {0};
+    if (sibling(log_path, "gl-texture.txt", path, sizeof(path)) && hb_fs_read(path, mode, 4) == 4) {
+        if (!memcmp(mode, "4444", 4)) tile_type = GL_UNSIGNED_SHORT_4_4_4_4;
+        if (!memcmp(mode, "5551", 4)) tile_type = GL_UNSIGNED_SHORT_5_5_5_1;
     }
+    memset(tile_alloc, 0, sizeof(tile_alloc));
+    timing_open(log_path, core_name);
 }
 
 static void record_upload(const char *mode) {
@@ -161,9 +174,41 @@ static void add_time(int kind, uint32_t us) {
 }
 static struct {
     uint32_t start, last_end, frames, core, upload, draw, wait, disc, upload_mark, disc_mark, present_mark;
-    char text[2048];
+    char text[4096];
     int length;
 } timing;
+/* Keeps earlier sessions: loads the file, then adds a line naming the core. */
+static void timing_open(const char *log_path, const char *core_name) {
+    static const char header[] =
+        "seconds frames fps_x10 core_us upload_us draw_us wait_us disc_us game_draw_us controls_us finish_us tiles_x10\n";
+    char path[64];
+    timing.length = 0;
+    if (sibling(log_path, "frame-timing.txt", path, sizeof(path))) {
+        uint32_t n = hb_fs_read(path, timing.text, sizeof(timing.text) - 1);
+        if (n >= sizeof(header) - 1 && !memcmp(timing.text, header, sizeof(header) - 1)) timing.length = (int)n;
+    }
+    if (!timing.length) {
+        memcpy(timing.text, header, sizeof(header));
+        timing.length = sizeof(header) - 1;
+    }
+    timing.text[timing.length] = 0;
+    int keep = (int)sizeof(timing.text) - 200; /* room for the name and new lines */
+    while (timing.length > keep) {
+        char *header_end = strchr(timing.text, '\n') + 1, *second = strchr(header_end, '\n');
+        if (!second) break;
+        ++second;
+        memmove(header_end, second, timing.text + timing.length - second + 1);
+        timing.length -= second - header_end;
+    }
+    const char *name = core_name ? core_name : "?";
+    int n = (int)strlen(name);
+    if (n > 60) n = 60;
+    memcpy(timing.text + timing.length, "# ", 2);
+    memcpy(timing.text + timing.length + 2, name, n);
+    timing.length += n + 2;
+    timing.text[timing.length++] = '\n';
+    timing.text[timing.length] = 0;
+}
 void arcade_gl_timing(uint32_t start, uint32_t core_end, uint32_t end, bool game_running) {
     if (!game_running || !graphics_log) {
         timing.frames = timing.core = timing.upload = timing.draw = timing.wait = timing.disc = 0;
@@ -183,12 +228,6 @@ void arcade_gl_timing(uint32_t start, uint32_t core_end, uint32_t end, bool game
     timing.last_end = end;
     ++timing.frames;
     if (end - timing.start < 10000000u) return;
-    static const char header[] =
-        "seconds frames fps_x10 core_us upload_us draw_us wait_us disc_us game_draw_us controls_us finish_us tiles_x10\n";
-    if (!timing.length) {
-        memcpy(timing.text, header, sizeof(header));
-        timing.length = sizeof(header) - 1;
-    }
     uint32_t n = timing.frames, elapsed = end - timing.start;
     char line[160];
     uint32_t values[12] = {end / 1000000u, n, (uint32_t)((uint64_t)n * 10000000u / elapsed), timing.core / n,
@@ -214,13 +253,7 @@ void arcade_gl_timing(uint32_t start, uint32_t core_end, uint32_t end, bool game
         timing.length += len;
     }
     char path[64];
-    static const char name[] = "frame-timing.txt";
-    int dir = 0;
-    for (int i = 0; graphics_log[i]; ++i)
-        if (graphics_log[i] == '/') dir = i + 1;
-    if (dir + (int)sizeof(name) > (int)sizeof(path)) return;
-    memcpy(path, graphics_log, dir);
-    memcpy(path + dir, name, sizeof(name));
+    if (!sibling(graphics_log, "frame-timing.txt", path, sizeof(path))) return;
     hb_fs_write(path, timing.text, timing.length);
     timing.start = end;
     timing.frames = timing.core = timing.upload = timing.draw = timing.wait = timing.disc = 0;
@@ -279,6 +312,20 @@ static void game_body(const uint16_t *pixels, int w, int h, int stride, int x, i
                 tile_alloc[slot] = pitch;
                 ++tiles_uploaded;
                 bind_texture(&game_textures[slot]);
+                if (tile_type != GL_UNSIGNED_BYTE) {
+                    bool four = tile_type == GL_UNSIGNED_SHORT_4_4_4_4;
+                    for (int row = 0; row < ROWS; ++row) {
+                        const uint16_t *src = pixels + (ty + (row < th ? row : th - 1)) * stride + tx;
+                        uint16_t *dst = scratch.rgb + row * pitch;
+                        for (int col = 0; col < pitch; ++col) {
+                            unsigned p = src[col < tw ? col : tw - 1];
+                            dst[col] = four ? (uint16_t)((p >> 12) << 12 | ((p >> 7) & 15) << 8 | ((p >> 1) & 15) << 4 | 15)
+                                            : (uint16_t)((p & 0xffc0) | (p & 31) << 1 | 1);
+                        }
+                    }
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pitch, ROWS, 0, GL_RGBA, tile_type, scratch.rgb);
+                    continue;
+                }
                 /* Use the same power-of-two, byte-per-component upload as the
                    controller. Fill every texel, including the partial last tile. */
                 for (int row = 0; row < th; ++row) {
