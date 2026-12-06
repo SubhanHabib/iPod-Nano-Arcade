@@ -3,12 +3,21 @@
    word stores); every core links these instead. */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 #define NO_LIBCALL __attribute__((optimize("no-tree-loop-distribute-patterns")))
+
+/* A core can clear this (e.g. from a no-fastmem.txt switch) to fall back to
+   plain byte loops, the SDK's old behaviour. */
+bool nano_fastmem = true;
 
 NO_LIBCALL void *memcpy(void *restrict dst, const void *restrict src, size_t n) {
     uint8_t *d = dst;
     const uint8_t *s = src;
+    if (!nano_fastmem) {
+        while (n--) *d++ = *s++;
+        return dst;
+    }
     if ((((uintptr_t)d ^ (uintptr_t)s) & 3) == 0) {
         while (n && ((uintptr_t)d & 3)) { *d++ = *s++; --n; }
         uint32_t *dw = (uint32_t *)d;
@@ -37,6 +46,10 @@ NO_LIBCALL void *memcpy(void *restrict dst, const void *restrict src, size_t n) 
 
 NO_LIBCALL void *memset(void *dst, int value, size_t n) {
     uint8_t *d = dst, v = (uint8_t)value;
+    if (!nano_fastmem) {
+        while (n--) *d++ = v;
+        return dst;
+    }
     while (n && ((uintptr_t)d & 3)) { *d++ = v; --n; }
     uint32_t w = v * 0x01010101u, *dw = (uint32_t *)d;
     for (; n >= 32; n -= 32, dw += 8) { dw[0] = w; dw[1] = w; dw[2] = w; dw[3] = w; dw[4] = w; dw[5] = w; dw[6] = w; dw[7] = w; }

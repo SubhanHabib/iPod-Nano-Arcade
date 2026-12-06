@@ -76,7 +76,6 @@ void __clear_cache(void *begin, void *end) {
 /* Dynarec progress, rewritten before each risky step so a crash leaves the
    last stage reached: stage, frame, cache syncs, CPU mode (0x10 = user). */
 static void jit_progress(const char *stage) {
-    if (!dynarec_enable) return;
     char text[200];
     unsigned n = 0, mode;
     __asm__ volatile("mrs %0, cpsr" : "=r"(mode));
@@ -100,7 +99,12 @@ static int16_t controls(unsigned port,unsigned device,unsigned index,unsigned id
     (void)port; (void)device; (void)index;
     return id==RETRO_DEVICE_ID_JOYPAD_MASK?keys:(keys>>id)&1;
 }
+extern bool nano_fastmem;
+extern bool gpsp_cart_keep;
 const char *core_start(void) {
+    /* A/B switches for run-7 bisecting. */
+    nano_fastmem = !hb_fs_exists("/Data/Advance/no-fastmem.txt");
+    gpsp_cart_keep = !hb_fs_exists("/Data/Advance/no-cart-keep.txt");
     init_gamepak_buffer();
     if (!gamepak_buffer_count) return "gpSP ROM cache unavailable";
     const char *err = gpsp_cart_open(&cart_size);
@@ -136,10 +140,10 @@ bool core_frame(unsigned pad) {
     update_input();
     rumble_frame_reset();
     clear_gamepak_stickybits();
-    if (dynarec_enable && (gpsp_frames < 4 || gpsp_frames == 60 || gpsp_frames == 600)) jit_progress("before frame");
+    if (gpsp_frames < 4 || gpsp_frames == 60 || gpsp_frames == 600) jit_progress("before frame");
     if(dynarec_enable) execute_arm_translate(execute_cycles);
     else execute_arm(execute_cycles);
-    if (dynarec_enable && gpsp_frames < 4) jit_progress("after frame");
+    if (gpsp_frames < 4) jit_progress("after frame");
     static int16_t samples[2*1280];
     unsigned n=sound_read_samples(samples,1280);
     if(n) nano_audio_samples(samples,n,sound_frequency);

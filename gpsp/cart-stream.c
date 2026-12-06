@@ -177,6 +177,7 @@ bool gpsp_cart_read(size_t offset, void *dest, size_t length) {
 /* The cart file stays open between page misses (open+close costs ~14 ms on
    the Nano). The SDK cannot seek, so a read behind the current position
    reopens the file; a read ahead skips forward. */
+bool gpsp_cart_keep = true;
 static bool cart_is_open;
 static size_t cart_pos;
 static void cart_close(void) {
@@ -199,6 +200,6 @@ static bool cart_read_body(size_t offset, void *dest, size_t length) {
     }
     if (ok) ok = read_exact(dest, length);
     cart_pos += length;
-    if (!ok) cart_close();
+    if (!ok || !gpsp_cart_keep) cart_close();
     return ok;
 }

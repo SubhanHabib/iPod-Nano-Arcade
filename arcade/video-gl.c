@@ -76,6 +76,9 @@ static bool sibling(const char *log_path, const char *name, char *out, int size)
 }
 static void timing_open(const char *log_path, const char *core_name);
 static uint32_t tex_bytes;
+static unsigned tex_uploads, tex_failures, last_gl_error;
+static bool tri_no_vbo;
+static unsigned tex_names(void);
 void arcade_gl_select(const char *log_path, bool use_rgba_tiles, const char *core_name) {
     rgba_tiles = use_rgba_tiles;
     if (rgba_tiles && !rgba_high[0]) {
@@ -93,6 +96,7 @@ void arcade_gl_select(const char *log_path, bool use_rgba_tiles, const char *cor
     /* gl-finish.txt: read one pixel after drawing, which waits for the GPU,
        so wait_us then excludes GPU time. */
     finish_probe = sibling(log_path, "gl-finish.txt", path, sizeof(path)) && hb_fs_exists(path);
+    tri_no_vbo = sibling(log_path, "gl-novbo.txt", path, sizeof(path)) && hb_fs_exists(path);
     /* gl-texture.txt holding 4444 or 5551: 16-bit GL_RGBA game tiles. */
     char mode[8] = {0};
     if (sibling(log_path, "gl-texture.txt", path, sizeof(path)) && hb_fs_read(path, mode, 4) == 4) {
@@ -182,7 +186,7 @@ static struct {
 /* Keeps earlier sessions: loads the file, then adds a line naming the core. */
 static void timing_open(const char *log_path, const char *core_name) {
     static const char header[] =
-        "seconds frames fps_x10 core_us upload_us draw_us wait_us disc_us game_draw_us controls_us finish_us tiles_x10 heap_free_k heap_largest_k ps1_tex_k\n";
+        "seconds frames fps_x10 core_us upload_us draw_us wait_us disc_us game_draw_us controls_us finish_us tiles_x10 heap_free_k heap_largest_k ps1_tex_k ps1_uploads ps1_upload_fails gl_tex_names last_gl_error\n";
     char path[64];
     timing.length = 0;
     if (sibling(log_path, "frame-timing.txt", path, sizeof(path))) {
@@ -243,19 +247,20 @@ void arcade_gl_timing(uint32_t start, uint32_t core_end, uint32_t end, bool game
     ++timing.frames;
     if (end - timing.start < 10000000u) return;
     uint32_t n = timing.frames, elapsed = end - timing.start;
-    char line[200];
-    uint32_t values[15] = {end / 1000000u, n, (uint32_t)((uint64_t)n * 10000000u / elapsed), timing.core / n,
+    char line[260];
+    uint32_t values[19] = {end / 1000000u, n, (uint32_t)((uint64_t)n * 10000000u / elapsed), timing.core / n,
                            timing.upload / n, timing.draw / n, timing.wait / n, timing.disc / n,
                            game_draw_us / n, controls_us / n, finish_us / n, tiles_uploaded * 10 / n,
-                           hb_os_heap_free() / 1024u, hb_os_heap_largest() / 1024u, tex_bytes / 1024u};
+                           hb_os_heap_free() / 1024u, hb_os_heap_largest() / 1024u, tex_bytes / 1024u,
+                           tex_uploads, tex_failures, tex_names(), last_gl_error};
     int len = 0;
-    for (int i = 0; i < 15; ++i) {
+    for (int i = 0; i < 19; ++i) {
         char digits[10];
         int d = 0;
         uint32_t v = values[i];
         do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v);
         while (d) line[len++] = digits[--d];
-        line[len++] = i == 14 ? '\n' : ' ';
+        line[len++] = i == 18 ? '\n' : ' ';
     }
     line[len] = 0;
     if (timing.length + len >= (int)sizeof(timing.text)) { /* keep the header, drop the oldest line */
@@ -394,7 +399,7 @@ static GLuint tri_vbo;
 enum { TEXTURE_CACHE = 384, TEXTURE_TEXELS = 1024 * 1024, UPLOADS_PER_FRAME = 48 };
 static struct { uint32_t key, version, used, bytes, texels; GLuint name; } tex_cache[TEXTURE_CACHE];
 static uint32_t tex_clock, tex_bytes;
-static unsigned tex_uploads, tex_failures, frame_uploads;
+static unsigned frame_uploads;
 static void primitives(const arcade_gl_vertex_t *v, const arcade_gl_batch_t *b, int nb, arcade_gl_texels_t *texels,
                        int sx, int sy, int sw, int sh, int x, int dw, int dh, bool wide) {
     tri_vertices = v; tri_batches = b; tri_batch_count = nb; tri_texels = texels;
@@ -412,6 +417,11 @@ static int lru_slot(bool live) {
     return slot;
 }
 static uint32_t tex_texels;
+static unsigned tex_names(void) {
+    unsigned n = 0;
+    for (int i = 0; i < TEXTURE_CACHE; ++i) n += tex_cache[i].name != 0;
+    return n;
+}
 static void evict(int i) {
     tex_bytes -= tex_cache[i].bytes;
     tex_texels -= tex_cache[i].texels;
@@ -473,7 +483,7 @@ static bool bind_page(const arcade_gl_batch_t *b) {
     return true;
 }
 static void draw_triangles(void) {
-    if (!tri_vbo) glGenBuffers(1, &tri_vbo);
+    if (!tri_vbo && !tri_no_vbo) glGenBuffers(1, &tri_vbo);
     /* Affine map from PS1 VRAM to clip space, including the landscape rotation. */
     float ax = tri_out[1] / (float)tri_src[2], ay = tri_out[2] / (float)tri_src[3];
     float px_x = ax, px_c = tri_out[0] - (tri_src[0] + ARCADE_GL_ORIGIN) * ax;  /* panel x before rotation */
@@ -495,11 +505,18 @@ static void draw_triangles(void) {
     for (int i = 0; i < tri_batch_count; ++i)
         if (tri_batches[i].first + tri_batches[i].count > count) count = tri_batches[i].first + tri_batches[i].count;
     glEnableClientState(GL_COLOR_ARRAY);
-    glBindBuffer(GL_ARRAY_BUFFER, tri_vbo);
-    glBufferData(GL_ARRAY_BUFFER, count * sizeof(arcade_gl_vertex_t), tri_vertices, GL_DYNAMIC_DRAW);
-    glVertexPointer(2, GL_SHORT, sizeof(arcade_gl_vertex_t), 0);
-    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(arcade_gl_vertex_t), (const void *)4);
-    glTexCoordPointer(2, GL_SHORT, sizeof(arcade_gl_vertex_t), (const void *)8);
+    /* gl-novbo.txt: draw from client memory (tests a driver buffer leak). */
+    const char *vbase = 0;
+    if (tri_no_vbo) {
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        vbase = (const char *)tri_vertices;
+    } else {
+        glBindBuffer(GL_ARRAY_BUFFER, tri_vbo);
+        glBufferData(GL_ARRAY_BUFFER, count * sizeof(arcade_gl_vertex_t), tri_vertices, GL_DYNAMIC_DRAW);
+    }
+    glVertexPointer(2, GL_SHORT, sizeof(arcade_gl_vertex_t), vbase);
+    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(arcade_gl_vertex_t), vbase + 4);
+    glTexCoordPointer(2, GL_SHORT, sizeof(arcade_gl_vertex_t), vbase + 8);
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
     glAlphaFunc(GL_GREATER, 0);
     for (int i = 0; i < tri_batch_count; ++i) {
@@ -529,6 +546,8 @@ static void draw_triangles(void) {
         }
         glDrawArrays(GL_TRIANGLES, b->first, b->count);
     }
+    GLenum gl_err = glGetError();
+    if (gl_err != GL_NO_ERROR) last_gl_error = gl_err;
     glDisable(GL_BLEND);
     glDisable(GL_ALPHA_TEST);
     glDisableClientState(GL_COLOR_ARRAY);
