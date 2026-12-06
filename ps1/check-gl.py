@@ -1,7 +1,7 @@
 """Open a PS1 game in the packaged Arcade, restore a scene and save the GL panel.
 
 With --gl the Data folder gets PS1/gl-triangles.txt, so the core sends
-untextured triangles through GL ES instead of the software picture.
+textured primitives through GL ES instead of the software picture.
 The simulator runs the GL calls on the host's OpenGL; it does not time them.
 """
 import argparse, struct, sys
@@ -41,10 +41,10 @@ def main():
     app.u.mem_write(trampoline, bytes.fromhex("1847"))
     assert app.call(trampoline | 1, state_addr, len(state), 0, mod["retro_unserialize"])
     app.ticks(args.ticks)
-    frame = struct.unpack("<7i", app.u.mem_read(mod["nano_gl_frame"], 28))
+    frame = struct.unpack("<10i", app.u.mem_read(mod["nano_gl_frame"], 40))
     rgb, w, h = app.rgb()
     Image.frombytes("RGB", (w, h), rgb).save(args.output)
-    print(f"gl={args.gl} triangles={frame[1] // 3} source={frame[2:6]} saved {args.output}")
+    print(f"gl={args.gl} triangles={frame[3] // 3} batches={frame[2]} source={frame[4:8]} texture_conversions={frame[9]} saved {args.output}")
 
 
 if __name__ == "__main__":

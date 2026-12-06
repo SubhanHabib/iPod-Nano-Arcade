@@ -155,18 +155,8 @@ def main():
     triangles = None
     if args.gl:
         import struct
-        vptr, count, sx, sy, sw, sh, _ = struct.unpack("<7i", m.u.mem_read(syms["nano_gl_frame"], 28))
-        raw = bytes(m.u.mem_read(vptr, count * 8)) if count else b""
-        triangles = count // 3
-        if args.save_picture:
-            from PIL import Image, ImageDraw
-            img = Image.new("RGB", (sw, sh))
-            draw = ImageDraw.Draw(img)
-            for t in range(triangles):  # preview: flat average colour per triangle
-                v = [struct.unpack_from("<hhBBBB", raw, (3 * t + k) * 8) for k in range(3)]
-                fill = tuple(sum(p[c] for p in v) // 3 for c in (2, 3, 4))
-                draw.polygon([(p[0] - sx, p[1] - sy) for p in v], fill=fill)
-            img.resize((320, 240)).save(args.save_picture)
+        _, _, batches, count, *_ = struct.unpack("<10i", m.u.mem_read(syms["nano_gl_frame"], 40))
+        triangles = dict(triangles=count // 3, batches=batches)  # the picture comes from check-gl.py
     elif args.save_picture:
         from PIL import Image
         raw = bytes(m.u.mem_read(pixels, 320 * 240 * 2))

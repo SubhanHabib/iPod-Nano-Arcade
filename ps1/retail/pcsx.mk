@@ -43,6 +43,7 @@ plugins/dfxvideo/soft-nano.c: plugins/dfxvideo/soft.c $(PORT)/dither.patch
 plugins/dfxvideo/gpulib_if-nano.c: plugins/dfxvideo/gpulib_if.c $(PORT)/pcsx.mk
 	perl -pe 's/^#include "soft\.c"/#include "soft-nano.c"/;' \
 	    -e 's/^#include "prim\.c"/$$&\n#include "nano-gl-capture.h"/;' \
+	    -e '$$c = 1 if /^void renderer_update_caches/; if ($$c && /^\{$$/) { $$_ .= "  nano_gl_vram_written(x, y, w, h);\n"; $$c = 0 }' \
 	    -e 's/^    primTableJ\[cmd\]\(\(void \*\)list\);/    if (!nano_gl_capture(cmd, list)) primTableJ[cmd]((void *)list);/' $< > $@
 plugins/dfxvideo/gpulib_if.o: plugins/dfxvideo/gpulib_if-nano.c plugins/dfxvideo/soft-nano.c $(PORT)/nano-gl-capture.h $(PORT)/nano-gl.h $(PORT)/pcsx.mk
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(PORT) -O2 -mthumb -mtune=cortex-a5 -c plugins/dfxvideo/gpulib_if-nano.c -o $@

@@ -97,9 +97,10 @@ static uint32_t rgb565(unsigned v) {
 static void render(void) {
 #ifdef NANO_PS1_DISC
     if (nano_gl_mode) {
-        if (nano_video && nano_video->triangles)
-            nano_video->triangles(nano_gl_frame.vertices, nano_gl_frame.count, nano_gl_frame.x, nano_gl_frame.y,
-                                  nano_gl_frame.w, nano_gl_frame.h, left, gw, gh, wide);
+        if (nano_video && nano_video->primitives)
+            nano_video->primitives(nano_gl_frame.vertices, nano_gl_frame.batches, nano_gl_frame.batch_count,
+                                   nano_gl_texels, nano_gl_frame.x, nano_gl_frame.y, nano_gl_frame.w,
+                                   nano_gl_frame.h, left, gw, gh, wide);
         return;
     }
 #endif

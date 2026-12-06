@@ -84,7 +84,7 @@ static void timing_number(uint32_t v) {
 static void save_timing(uint32_t elapsed_us, uint32_t shown, uint32_t emulated, uint32_t busy) {
     if (timing_len > sizeof(timing_log) - 200) return;
     if (!timing_windows++) timing_text("mode window elapsed_ms shown_frames shown_fps_x10 ps1_frames ps1_fps_x10 core_us_per_ps1_frame core_busy_pct\n");
-    timing_text(nano_gl_mode ? "gl-triangles " : "software ");
+    timing_text(nano_gl_mode ? "gl " : "software ");
     timing_number(timing_windows); timing_text(" ");
     timing_number(elapsed_us / 1000); timing_text(" ");
     timing_number(shown); timing_text(" ");
@@ -182,7 +182,7 @@ const char *core_start(void) {
             return "Invalid PS1 disc index";
         heap_free_at_start = hb_os_heap_free();
         heap_largest_at_start = hb_os_heap_largest();
-        nano_gl_mode = nano_video && nano_video->triangles && hb_fs_exists(DISC_DIRECTORY "/gl-triangles.txt");
+        nano_gl_mode = nano_video && nano_video->primitives && hb_fs_exists(DISC_DIRECTORY "/gl-triangles.txt");
         if (HB_APP_AUX_BLOCK) {
             hb_os_free(HB_APP_AUX_BLOCK);
             HB_APP_AUX_BLOCK = NULL;
