@@ -54,8 +54,11 @@ static uint32_t nano_gl_key(int textured, int raw, int semi, uint32_t tpage, uin
 }
 
 /* Starts or continues a batch; 0 when the batch table is full. */
-static int nano_gl_begin(uint32_t key) {
- uint32_t version = (key & ARCADE_GL_TEXTURED) ? nano_gl_version(key) : 0;
+/* Textures are the smallest aligned square (32 to 256 texels) holding a
+   primitive's texels; block = size code << 6 | x << 3 | y, kept in the
+   version's top byte. */
+static int nano_gl_begin(uint32_t key, unsigned block) {
+ uint32_t version = (key & ARCADE_GL_TEXTURED) ? (nano_gl_version(key) & 0xffffff) | block << 24 : 0;
  if (nano_gl_cur_b) {
   nano_gl_batch_t *b = &nano_gl_cur_batches[nano_gl_cur_b - 1];
   if (b->key == key && b->version == version) return 1;
@@ -81,9 +84,23 @@ static void nano_gl_put(uint32_t key, int x, int y, uint32_t c, int u, int v) {
  p->a = !(key & ARCADE_GL_SEMI) ? 255 : mode == 0 ? 128 : mode == 3 ? 64 : 255;
  ++nano_gl_cur_batches[nano_gl_cur_b - 1].count;
 }
+/* Picks the block for a texel range and moves u, v into it. */
+static unsigned nano_gl_block(int umin, int umax, int vmin, int vmax, int *du, int *dv) {
+ for (int code = 3; code > 0; --code) {
+  int s = 256 >> code;
+  if (umin / s == umax / s && vmin / s == vmax / s && umax < 256 && vmax < 256) {
+   *du = umin / s * s; *dv = vmin / s * s;
+   return code << 6 | (umin / s) << 3 | vmin / s;
+  }
+ }
+ *du = *dv = 0;
+ return 0;
+}
 static void nano_gl_rect(uint32_t key, int x0, int y0, int x1, int y1, uint32_t c, int u0, int v0) {
- if (nano_gl_cur_n + 6 > NANO_GL_MAX_VERTICES || !nano_gl_begin(key)) return;
- int u1 = u0 + (x1 - x0), v1 = v0 + (y1 - y0);
+ int u1 = u0 + (x1 - x0), v1 = v0 + (y1 - y0), du = 0, dv = 0;
+ unsigned block = (key & ARCADE_GL_TEXTURED) ? nano_gl_block(u0, u1 - 1, v0, v1 - 1, &du, &dv) : 0;
+ if (nano_gl_cur_n + 6 > NANO_GL_MAX_VERTICES || !nano_gl_begin(key, block)) return;
+ u0 -= du; u1 -= du; v0 -= dv; v1 -= dv;
  nano_gl_put(key, x0, y0, c, u0, v0); nano_gl_put(key, x1, y0, c, u1, v0); nano_gl_put(key, x0, y1, c, u0, v1);
  nano_gl_put(key, x1, y0, c, u1, v0); nano_gl_put(key, x1, y1, c, u1, v1); nano_gl_put(key, x0, y1, c, u0, v1);
 }
@@ -123,7 +140,14 @@ static int nano_gl_capture(unsigned cmd, const uint32_t *list) {
   if (textured) /* like the hardware, textured polygons set the current page */
    lGPUstatusRet = (lGPUstatusRet & ~0x1ff) | tpage;
   uint32_t key = nano_gl_key(textured, textured && (cmd & 1), cmd & 2, tpage, clut);
-  if (nano_gl_cur_n + 6 > NANO_GL_MAX_VERTICES || !nano_gl_begin(key)) return 1;
+  int du = 0, dv = 0, umin = u[0], umax = u[0], vmin = v[0], vmax = v[0];
+  for (int i = 1; i < n; ++i) {
+   if (u[i] < umin) umin = u[i]; if (u[i] > umax) umax = u[i];
+   if (v[i] < vmin) vmin = v[i]; if (v[i] > vmax) vmax = v[i];
+  }
+  unsigned block = textured ? nano_gl_block(umin, umax, vmin, vmax, &du, &dv) : 0;
+  for (int i = 0; i < n; ++i) { u[i] -= du; v[i] -= dv; }
+  if (nano_gl_cur_n + 6 > NANO_GL_MAX_VERTICES || !nano_gl_begin(key, block)) return 1;
   for (int i = 0; i < 3; ++i) nano_gl_put(key, x[i], y[i], col[i], u[i], v[i]);
   if (quad) {
    static const int second[3] = {1, 3, 2};
@@ -225,31 +249,35 @@ void nano_gl_flip(void) {
 static inline uint16_t nano_gl_5551(uint16_t p) {
  return p ? (p & 31) << 11 | (p >> 5 & 31) << 6 | (p >> 10 & 31) << 1 | 1 : 0;
 }
-/* 256 x 256 RGBA5551 texels for a batch key, in the 128 KiB scratch buffer. */
-const uint16_t *nano_gl_texels(uint32_t key) {
+/* RGBA5551 texels for a batch's block, in the 128 KiB scratch buffer. */
+const uint16_t *nano_gl_texels(uint32_t key, uint32_t version, int *size) {
  uint16_t *out = nano_gl_scratch(), lut[256];
  const uint16_t *vram = gpu.vram;
+ unsigned block = version >> 24;
+ int s = 256 >> (block >> 6), bu = (block >> 3 & 7) * s, bv = (block & 7) * s;
  int px = (key & 15) * 64, py = (key >> 4 & 1) * 256, depth = key >> 5 & 3;
  int cx = (key >> 7 & 63) * 16, cy = key >> 13 & 511;
  if (depth < 2) {
   const uint16_t *clut = vram + cy * 1024;
   for (int i = 0; i < (depth ? 256 : 16); ++i) lut[i] = nano_gl_5551(clut[(cx + i) & 1023]);
  }
- for (int row = 0; row < 256; ++row) {
-  const uint16_t *src = vram + ((py + row) & 511) * 1024;
+ for (int row = 0; row < s; ++row) {
+  const uint16_t *src = vram + ((py + bv + row) & 511) * 1024;
   if (depth == 0)
-   for (int j = 0; j < 64; ++j, out += 4) {
+   for (int j = bu / 4; j < (bu + s) / 4; ++j, out += 4) {
     unsigned h = src[(px + j) & 1023];
     out[0] = lut[h & 15]; out[1] = lut[h >> 4 & 15]; out[2] = lut[h >> 8 & 15]; out[3] = lut[h >> 12];
    }
   else if (depth == 1)
-   for (int j = 0; j < 128; ++j, out += 2) {
+   for (int j = bu / 2; j < (bu + s) / 2; ++j, out += 2) {
     unsigned h = src[(px + j) & 1023];
     out[0] = lut[h & 255]; out[1] = lut[h >> 8];
    }
   else
-   for (int j = 0; j < 256; ++j) *out++ = nano_gl_5551(src[(px + j) & 1023]);
+   for (int j = bu; j < bu + s; ++j) *out++ = nano_gl_5551(src[(px + j) & 1023]);
  }
+ *size = s;
  ++nano_gl_frame.uploads;
+ nano_gl_frame.upload_bytes += s * s * 2;
  return nano_gl_scratch();
 }
