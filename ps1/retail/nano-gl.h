@@ -4,15 +4,17 @@
 /* Shared between the PCSX GPU plugin, the bridge and the PS1 screen code. */
 typedef arcade_gl_vertex_t nano_gl_vertex_t;
 typedef arcade_gl_batch_t nano_gl_batch_t;
-/* Each half of the 150 KiB picture buffer (unused in GL mode) holds a batch
-   table then vertices: one half is captured while the other is shown. */
+/* Each half of the 150 KiB picture buffer (unused in GL mode) holds
+   vertices: the core captures into the first while the second is shown.
+   The batch tables live in nano_gl_batches. */
 enum {
     NANO_GL_HALF = 320 * 240 * 2 / 2,
     NANO_GL_MAX_BATCHES = 1024,
-    NANO_GL_MAX_VERTICES = (NANO_GL_HALF - NANO_GL_MAX_BATCHES * sizeof(nano_gl_batch_t)) / sizeof(nano_gl_vertex_t) / 3 * 3,
+    NANO_GL_MAX_VERTICES = NANO_GL_HALF / sizeof(nano_gl_vertex_t) / 3 * 3,
 };
 extern int nano_gl_mode;
 void *nano_gl_buffer(void);
+extern nano_gl_batch_t nano_gl_batches[2][NANO_GL_MAX_BATCHES]; /* captured, shown */
 uint16_t *nano_gl_scratch(void); /* 128 KiB, texture conversion */
 void nano_gl_flip(void);
 const uint16_t *nano_gl_texels(uint32_t key, uint32_t version, int *size);

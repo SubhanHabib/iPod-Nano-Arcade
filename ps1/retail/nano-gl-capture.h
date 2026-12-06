@@ -15,9 +15,8 @@ static int nano_gl_cur_n, nano_gl_cur_b;
 static uint16_t nano_gl_page_gen[32]; /* 16 x 2 pages of 64 x 256 VRAM pixels */
 
 static void nano_gl_setup(void) {
- char *base = nano_gl_buffer();
- nano_gl_cur_batches = (nano_gl_batch_t *)base;
- nano_gl_cur = (nano_gl_vertex_t *)(base + NANO_GL_MAX_BATCHES * sizeof(nano_gl_batch_t));
+ nano_gl_cur_batches = nano_gl_batches[0];
+ nano_gl_cur = nano_gl_buffer();
 }
 
 /* Called by gpulib after every VRAM upload or copy. */
@@ -215,9 +214,8 @@ void nano_gl_flip(void) {
   nano_gl_show_vram(sx, sy, sw, sh);
  }
  sx = sy = 0; /* captured coordinates are relative to the drawing area */
- char *other = (char *)nano_gl_buffer() + ((char *)nano_gl_cur_batches == (char *)nano_gl_buffer() ? NANO_GL_HALF : 0);
- nano_gl_batch_t *ob = (nano_gl_batch_t *)other;
- nano_gl_vertex_t *ov = (nano_gl_vertex_t *)(other + NANO_GL_MAX_BATCHES * sizeof(nano_gl_batch_t));
+ nano_gl_batch_t *ob = nano_gl_batches[1];
+ nano_gl_vertex_t *ov = (nano_gl_vertex_t *)((char *)nano_gl_buffer() + NANO_GL_HALF);
  int n = 0, nb = 0;
  for (int b = 0; b < nano_gl_cur_b; ++b) {
   const nano_gl_batch_t *in = &nano_gl_cur_batches[b];
