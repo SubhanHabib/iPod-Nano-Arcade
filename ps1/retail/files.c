@@ -2,6 +2,7 @@
 #include "../native/pack.h"
 #include <lrc_hash.h>
 #include "../../battery.h"
+#include "../../video.h"
 #include <stdbool.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -92,7 +93,15 @@ const void *nano_native_image(void) {
     return NULL;
 }
 
+static bool load_window_body(uint32_t pos);
 static bool load_window(uint32_t pos) {
+    uint32_t start = hb_time_uptime_us();
+    bool ok = load_window_body(pos);
+    if (nano_video && nano_video->add_time) nano_video->add_time(ARCADE_TIME_DISC, hb_time_uptime_us() - start);
+    return ok;
+}
+
+static bool load_window_body(uint32_t pos) {
     uint32_t window = pos / WINDOW;
     if (cached_plus_one == window + 1) return true;
     cached_plus_one = 0;

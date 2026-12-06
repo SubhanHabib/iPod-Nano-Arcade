@@ -28,9 +28,6 @@ static bool has_picture;
 int nano_gl_mode;
 struct nano_gl_frame nano_gl_frame;
 void *nano_gl_buffer(void) { return picture; }
-/* Slot 2's buffer is save scratch only while a save is written. */
-extern uint8_t Mcd2Data[];
-uint16_t *nano_gl_scratch(void) { return (uint16_t *)Mcd2Data; }
 static unsigned video_frames;
 #ifdef NANO_BEACH_TEST
 static bool changed;
