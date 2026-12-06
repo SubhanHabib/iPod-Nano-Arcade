@@ -60,8 +60,9 @@ extern bool hb_fs_write(const char *, const void *, uint32_t);
 extern uint32_t hb_fs_read_chunked(const char *, void *, uint32_t);
 static bool cache_cp15;
 static unsigned cache_syncs;
+static void jit_progress(const char *stage);
 void __clear_cache(void *begin, void *end) {
-    ++cache_syncs;
+    if (++cache_syncs == 1) jit_progress("first sync: before");
     if (cache_cp15) {
         uintptr_t a = (uintptr_t)begin & ~(uintptr_t)31, e = (uintptr_t)end;
         for (uintptr_t p = a; p < e; p += 32) __asm__ volatile("mcr p15, 0, %0, c7, c11, 1" : : "r"(p) : "memory");
@@ -70,18 +71,20 @@ void __clear_cache(void *begin, void *end) {
         __asm__ volatile("mcr p15, 0, %0, c7, c5, 6\n dsb\n isb" : : "r"(0) : "memory");
     }
     hb_icache_invalidate((uintptr_t)begin,(uintptr_t)end-(uintptr_t)begin);
+    if (cache_syncs == 1) jit_progress("first sync: done, about to run translated code");
 }
 /* Dynarec progress, rewritten before each risky step so a crash leaves the
    last stage reached: stage, frame, cache syncs, CPU mode (0x10 = user). */
 static void jit_progress(const char *stage) {
     if (!dynarec_enable) return;
-    char text[160];
+    char text[200];
     unsigned n = 0, mode;
     __asm__ volatile("mrs %0, cpsr" : "=r"(mode));
-    uint32_t v[4] = {gpsp_frames, cache_syncs, mode & 31, cache_cp15};
-    static const char *const names[4] = {" frame=", " syncs=", " cpu_mode=", " cp15="};
+    uint32_t v[6] = {gpsp_frames, cache_syncs, mode & 31, cache_cp15,
+                     (uint32_t)(uintptr_t)rom_translation_cache, (uint32_t)(uintptr_t)&jit_progress};
+    static const char *const names[6] = {" frame=", " syncs=", " cpu_mode=", " cp15=", " tcache=", " code="};
     while (*stage && n < 60) text[n++] = *stage++;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 6; ++i) {
         for (const char *q = names[i]; *q; ++q) text[n++] = *q;
         char d[10]; int k = 0; uint32_t x = v[i];
         do { d[k++] = (char)('0' + x % 10); x /= 10; } while (x);
@@ -106,6 +109,9 @@ const char *core_start(void) {
     if (dynarec_enable && hb_fs_size("/Data/Advance/gpsp-cache.txt") >= 4) {
         char mode[4];
         cache_cp15 = hb_fs_read_chunked("/Data/Advance/gpsp-cache.txt", mode, 4) == 4 && !memcmp(mode, "cp15", 4);
+        unsigned cpsr;
+        __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
+        if ((cpsr & 31) == 16) cache_cp15 = false; /* CP15 cache ops trap in user mode */
     }
     jit_progress("core_start");
     gba_screen_pixels=screen;

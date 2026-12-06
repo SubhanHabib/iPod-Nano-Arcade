@@ -16,7 +16,9 @@ static const char *path;
 static uint8_t transfer[32768];
 static void *page_cache;
 
+static void cart_close(void);
 static int release_cache(void) {
+    cart_close();
     if (page_cache) hb_os_free(page_cache);
     page_cache = NULL;
     return 1;
@@ -125,6 +127,7 @@ static void gpsp_bench(const char *cart) {
     bench_line("done", 0, 0);
 }
 const char *gpsp_cart_open(size_t *size) {
+    cart_close();
     const char *fallback = "/Data/Advance/Game.gba";
     path = nano_library_cart(fallback);
     if (gpsp_testing()) path = fallback;
@@ -171,16 +174,31 @@ bool gpsp_cart_read(size_t offset, void *dest, size_t length) {
     if (nano_video && nano_video->add_time) nano_video->add_time(ARCADE_TIME_DISC, hb_time_uptime_us() - start);
     return ok;
 }
+/* The cart file stays open between page misses (open+close costs ~14 ms on
+   the Nano). The SDK cannot seek, so a read behind the current position
+   reopens the file; a read ahead skips forward. */
+static bool cart_is_open;
+static size_t cart_pos;
+static void cart_close(void) {
+    if (cart_is_open) nano_disc_close();
+    cart_is_open = false;
+}
 static bool cart_read_body(size_t offset, void *dest, size_t length) {
     if (rom) { memcpy(dest, rom + offset, length); return true; }
-    if (!nano_disc_open(path)) return false;
+    if (cart_is_open && offset < cart_pos) cart_close();
+    if (!cart_is_open) {
+        if (!nano_disc_open(path)) return false;
+        cart_is_open = true;
+        cart_pos = 0;
+    }
     bool ok = true;
-    while (offset && ok) {
-        size_t skip = offset < sizeof(transfer) ? offset : sizeof(transfer);
+    while (cart_pos < offset && ok) {
+        size_t skip = offset - cart_pos < sizeof(transfer) ? offset - cart_pos : sizeof(transfer);
         ok = read_exact(transfer, skip);
-        offset -= skip;
+        cart_pos += skip;
     }
     if (ok) ok = read_exact(dest, length);
-    nano_disc_close();
+    cart_pos += length;
+    if (!ok) cart_close();
     return ok;
 }

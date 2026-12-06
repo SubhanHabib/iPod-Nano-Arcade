@@ -3,7 +3,7 @@ ANDROID_NANO ?= $(abspath $(ROOT)/../iPodNanoAndroid)
 NANO_SDK ?= $(ANDROID_NANO)/.cache/nanoapps
 ARM_HEADERS ?= $(ANDROID_NANO)/.cache/api8-r8/include
 RAW_SURFACE := 1
-SRCS += ../screen.c ../library.c ../module.c ../audio/audio.c
+SRCS += ../screen.c ../library.c ../module.c ../audio/audio.c ../fastmem.c
 EXTRA_CFLAGS += -DNANO_AUDIO -DNANO_SYSTEM=\"$(NANO_SYSTEM)\" -I.. -I$(ROOT)/experiments/nano-genesis/freestanding -idirafter $(ARM_HEADERS) -Wa,-I$(ROOT)/examples -DLONG_BIT=32 -DNDEBUG
 include $(NANO_SDK)/sdk/hb_app.mk
 RELOC_LDFLAGS += -Wl,--undefined=nano_arcade_entry

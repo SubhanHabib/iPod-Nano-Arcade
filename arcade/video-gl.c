@@ -75,6 +75,7 @@ static bool sibling(const char *log_path, const char *name, char *out, int size)
     return true;
 }
 static void timing_open(const char *log_path, const char *core_name);
+static uint32_t tex_bytes;
 void arcade_gl_select(const char *log_path, bool use_rgba_tiles, const char *core_name) {
     rgba_tiles = use_rgba_tiles;
     if (rgba_tiles && !rgba_high[0]) {
@@ -181,7 +182,7 @@ static struct {
 /* Keeps earlier sessions: loads the file, then adds a line naming the core. */
 static void timing_open(const char *log_path, const char *core_name) {
     static const char header[] =
-        "seconds frames fps_x10 core_us upload_us draw_us wait_us disc_us game_draw_us controls_us finish_us tiles_x10\n";
+        "seconds frames fps_x10 core_us upload_us draw_us wait_us disc_us game_draw_us controls_us finish_us tiles_x10 heap_free_k heap_largest_k ps1_tex_k\n";
     char path[64];
     timing.length = 0;
     if (sibling(log_path, "frame-timing.txt", path, sizeof(path))) {
@@ -242,18 +243,19 @@ void arcade_gl_timing(uint32_t start, uint32_t core_end, uint32_t end, bool game
     ++timing.frames;
     if (end - timing.start < 10000000u) return;
     uint32_t n = timing.frames, elapsed = end - timing.start;
-    char line[160];
-    uint32_t values[12] = {end / 1000000u, n, (uint32_t)((uint64_t)n * 10000000u / elapsed), timing.core / n,
+    char line[200];
+    uint32_t values[15] = {end / 1000000u, n, (uint32_t)((uint64_t)n * 10000000u / elapsed), timing.core / n,
                            timing.upload / n, timing.draw / n, timing.wait / n, timing.disc / n,
-                           game_draw_us / n, controls_us / n, finish_us / n, tiles_uploaded * 10 / n};
+                           game_draw_us / n, controls_us / n, finish_us / n, tiles_uploaded * 10 / n,
+                           hb_os_heap_free() / 1024u, hb_os_heap_largest() / 1024u, tex_bytes / 1024u};
     int len = 0;
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < 15; ++i) {
         char digits[10];
         int d = 0;
         uint32_t v = values[i];
         do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v);
         while (d) line[len++] = digits[--d];
-        line[len++] = i == 11 ? '\n' : ' ';
+        line[len++] = i == 14 ? '\n' : ' ';
     }
     line[len] = 0;
     if (timing.length + len >= (int)sizeof(timing.text)) { /* keep the header, drop the oldest line */
@@ -389,8 +391,8 @@ static GLuint tri_vbo;
 /* Blocks are 32 to 256 texels square; the cache is bounded by bytes, and
    a frame converts at most UPLOADS_PER_FRAME of them (the rest draw
    untextured and catch up on later frames). */
-enum { TEXTURE_CACHE = 384, TEXTURE_BYTES = 2 * 1024 * 1024, UPLOADS_PER_FRAME = 48 };
-static struct { uint32_t key, version, used, bytes; GLuint name; } tex_cache[TEXTURE_CACHE];
+enum { TEXTURE_CACHE = 384, TEXTURE_TEXELS = 1024 * 1024, UPLOADS_PER_FRAME = 48 };
+static struct { uint32_t key, version, used, bytes, texels; GLuint name; } tex_cache[TEXTURE_CACHE];
 static uint32_t tex_clock, tex_bytes;
 static unsigned tex_uploads, tex_failures, frame_uploads;
 static void primitives(const arcade_gl_vertex_t *v, const arcade_gl_batch_t *b, int nb, arcade_gl_texels_t *texels,
@@ -409,8 +411,11 @@ static int lru_slot(bool live) {
         if ((!live || tex_cache[i].used) && (slot < 0 || tex_cache[i].used < tex_cache[slot].used)) slot = i;
     return slot;
 }
+static uint32_t tex_texels;
 static void evict(int i) {
     tex_bytes -= tex_cache[i].bytes;
+    tex_texels -= tex_cache[i].texels;
+    tex_cache[i].texels = 0;
     tex_cache[i].bytes = tex_cache[i].used = 0;
     tex_cache[i].key = ~0u;
 }
@@ -441,9 +446,9 @@ static bool bind_page(const arcade_gl_batch_t *b) {
             out[i] = (uint16_t)((p & 0xf8) << 8 | (p >> 5 & 0x7c0) | (p >> 18 & 0x3e) | (p >> 31));
         }
     }
-    uint32_t bytes = want * (wide32 ? 4 : 2);
+    uint32_t bytes = want * (wide32 ? 4 : 2); /* reported in frame-timing */
     evict(slot);
-    for (int i; tex_bytes + bytes > TEXTURE_BYTES && (i = lru_slot(true)) >= 0;) evict(i);
+    for (int i; tex_texels + want > TEXTURE_TEXELS && (i = lru_slot(true)) >= 0;) evict(i);
     if (!tex_cache[slot].name) glGenTextures(1, &tex_cache[slot].name);
     glBindTexture(GL_TEXTURE_2D, tex_cache[slot].name);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -461,6 +466,8 @@ static bool bind_page(const arcade_gl_batch_t *b) {
     tex_cache[slot].key = key;
     tex_cache[slot].version = b->version;
     tex_cache[slot].bytes = bytes;
+    tex_cache[slot].texels = want;
+    tex_texels += want;
     tex_cache[slot].used = ++tex_clock;
     tex_bytes += bytes;
     return true;
