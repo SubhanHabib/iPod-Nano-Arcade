@@ -28,6 +28,7 @@ static bool has_picture;
 int nano_gl_mode;
 struct nano_gl_frame nano_gl_frame;
 void *nano_gl_buffer(void) { return picture; }
+nano_gl_batch_t nano_gl_batches[2][NANO_GL_MAX_BATCHES];
 /* Slot 2's buffer is save scratch only while a save is written. */
 extern uint8_t Mcd2Data[];
 uint16_t *nano_gl_scratch(void) { return (uint16_t *)Mcd2Data; }

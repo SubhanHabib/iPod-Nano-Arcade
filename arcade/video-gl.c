@@ -218,7 +218,7 @@ static GLuint tri_vbo;
 /* Blocks are 32 to 256 texels square; the cache is bounded by bytes, and
    a frame converts at most UPLOADS_PER_FRAME of them (the rest draw
    untextured and catch up on later frames). */
-enum { TEXTURE_CACHE = 128, TEXTURE_BYTES = 1024 * 1024, UPLOADS_PER_FRAME = 48 };
+enum { TEXTURE_CACHE = 384, TEXTURE_BYTES = 2 * 1024 * 1024, UPLOADS_PER_FRAME = 48 };
 static struct { uint32_t key, version, used, bytes; GLuint name; } tex_cache[TEXTURE_CACHE];
 static uint32_t tex_clock, tex_bytes;
 static unsigned tex_uploads, tex_failures, frame_uploads;
@@ -312,7 +312,7 @@ static void draw_triangles(void) {
         const arcade_gl_batch_t *b = &tri_batches[i];
         bool textured = (b->key & ARCADE_GL_TEXTURED) && bind_page(b);
         if (textured) {
-            float scale = (1 << (b->version >> 30)) / 256.0f; /* block size code */
+            float scale = 1.0f / (256 >> (b->version >> 30)); /* block size code */
             glMatrixMode(GL_TEXTURE);
             glLoadIdentity();
             glScalef(scale, scale, 1);
