@@ -125,7 +125,9 @@ static int texture_width(int used) {
     return n;
 }
 
+static bool tri_active;
 static void game(const uint16_t *pixels, int w, int h, int stride, int x, int dw, int dh, bool wide) {
+    tri_active = false;
     if (!pixels || w <= 0 || h <= 0 || w > 320 || h > 240 || stride < w)
         return;
     if (show_fps) count_picture(pixels,w,h,stride);
@@ -202,10 +204,60 @@ static void game(const uint16_t *pixels, int w, int h, int stride, int x, int dw
                                                           : "OpenGL ES 1.1: power-of-two game textures\n")
                                               : "Game texture upload failed\n");
 }
-const arcade_video_t arcade_gl = {clear, dot, game};
+/* PS1 GL test: untextured triangles in PS1 VRAM coordinates, drawn instead of
+   the game texture. The core keeps the vertex array alive until its next frame. */
+static const void *tri_vertices;
+static int tri_count, tri_src[4], tri_out[3];
+static bool tri_wide;
+static GLuint tri_vbo;
+static void triangles(const void *v, int count, int sx, int sy, int sw, int sh, int x, int dw, int dh, bool wide) {
+    tri_vertices = v; tri_count = count;
+    tri_src[0] = sx; tri_src[1] = sy; tri_src[2] = sw > 0 ? sw : 320; tri_src[3] = sh > 0 ? sh : 240;
+    tri_out[0] = x; tri_out[1] = dw; tri_out[2] = dh; tri_wide = wide;
+    tri_active = true;
+    game_w = 0;
+}
+static void draw_triangles(void) {
+    if (!tri_vbo) glGenBuffers(1, &tri_vbo);
+    /* Affine map from PS1 VRAM to clip space, including the landscape rotation. */
+    float ax = tri_out[1] / (float)tri_src[2], ay = tri_out[2] / (float)tri_src[3];
+    float px_x = ax, px_c = tri_out[0] - tri_src[0] * ax;  /* panel x before rotation */
+    float py_y = ay, py_c = -tri_src[1] * ay;              /* panel y before rotation */
+    GLfloat m[16] = {0};
+    m[10] = 1; m[15] = 1;
+    float sxn = 2.0f / panel_w, syn = -2.0f / panel_h;
+    if (tri_wide) { /* rotated: X = panel_w - y, Y = x */
+        m[1] = px_x * syn; m[13] = px_c * syn + 1;
+        m[4] = -py_y * sxn; m[12] = (panel_w - py_c) * sxn - 1;
+    } else {
+        m[0] = px_x * sxn; m[12] = px_c * sxn - 1;
+        m[5] = py_y * syn; m[13] = py_c * syn + 1;
+    }
+    glMatrixMode(GL_PROJECTION);
+    glLoadMatrixf(m);
+    glDisable(GL_TEXTURE_2D);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glBindBuffer(GL_ARRAY_BUFFER, tri_vbo);
+    glBufferData(GL_ARRAY_BUFFER, tri_count * 8, tri_vertices, GL_DYNAMIC_DRAW);
+    glVertexPointer(2, GL_SHORT, 8, 0);
+    glColorPointer(4, GL_UNSIGNED_BYTE, 8, (const void *)4);
+    glDrawArrays(GL_TRIANGLES, 0, tri_count);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glEnable(GL_TEXTURE_2D);
+    glLoadIdentity();
+    glOrthof(0, panel_w, panel_h, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glVertexPointer(2, GL_FLOAT, 4 * sizeof(GLfloat), 0);
+    glTexCoordPointer(2, GL_FLOAT, 4 * sizeof(GLfloat), (const void *)(2 * sizeof(GLfloat)));
+}
+const arcade_video_t arcade_gl = {clear, dot, game, .triangles = triangles};
 void arcade_gl_menu(void) {
     fps=(fps_meter_t){0}; have_signature=false;
     game_w = 0;
+    tri_active = false;
     use_native = false;
     /* The picker runs inside the view callback, where driver objects are valid. */
     if (native_texture) {
@@ -305,6 +357,7 @@ void arcade_gl_present(void) {
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glDisable(GL_BLEND);
+    if (tri_active && tri_count > 0) draw_triangles();
     if (game_w && use_native) {
         if (geometry_dirty)
             geometry(0, left, 0, left + width_out, height_out, game_w, game_h, native_stride, game_h,

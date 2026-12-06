@@ -21,8 +21,13 @@ static void logger(enum retro_log_level level, const char *format, ...) {
     (void)format;
 }
 #endif
-static uint16_t picture[320 * 240];
+static uint16_t picture[320 * 240] __attribute__((aligned(8)));
 static bool has_picture;
+#include "nano-gl.h"
+/* GL test mode reuses the picture buffer for triangle lists. */
+int nano_gl_mode;
+struct nano_gl_frame nano_gl_frame;
+nano_gl_vertex_t *nano_gl_buffer(void) { return (nano_gl_vertex_t *)picture; }
 static unsigned video_frames;
 #ifdef NANO_BEACH_TEST
 static bool changed;
@@ -74,6 +79,10 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch) {
     if (!data || !w || !h || pitch < w * 2u)
         return;
     ++video_frames;
+    if (nano_gl_mode) {
+        if (nano_gl_frame.count) has_picture = true;
+        return;
+    }
 #ifdef NANO_BEACH_TEST
     for (unsigned y = 0; !changed && y < 240; ++y) {
         const uint16_t *row = (const uint16_t *)((const uint8_t *)data + (y * h / 240) * pitch);

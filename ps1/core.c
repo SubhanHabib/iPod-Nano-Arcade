@@ -8,6 +8,8 @@
 #include "cpu.h"
 #include "dev/gpu.h"
 #include "log.h"
+#include "../video.h"
+#include "retail/nano-gl.h"
 #include <string.h>
 const unsigned screen_width = 320, screen_height = 240, stride = 320;
 const bool shoulders = true;
@@ -35,7 +37,7 @@ static const char *memory_error(uint32_t bytes) {
     return memory_message;
 }
 static void write_record(const char *path, const char *const *fields, uint32_t *values, unsigned count) {
-    char report[224];
+    char report[768];
     unsigned n = 0;
     for (unsigned i = 0; i < count; i++) {
         for (const char *p = fields[i]; *p; p++) report[n++] = *p;
@@ -50,9 +52,48 @@ static void write_record(const char *path, const char *const *fields, uint32_t *
     report[n++] = '\n';
     hb_fs_write(path, report, n);
 }
+static uint32_t heap_free_at_start, heap_largest_at_start, heap_free_before_console, heap_largest_before_console;
 static void write_memory_record(const char *status, uint32_t request, uint32_t largest, uint32_t total) {
-    const char *fields[] = {status, "\nrequest_bytes=", "\nlargest_bytes=", "\nfree_bytes="};
-    write_record(DISC_DIRECTORY "/memory.txt", fields, (uint32_t[]){0, request, largest, total}, 4);
+    const char *fields[] = {status, "\nrequest_bytes=", "\nlargest_bytes=", "\nfree_bytes=",
+                            "\nheap_free_at_core_start=", "\nheap_largest_at_core_start=",
+                            "\nheap_free_before_console_ram=", "\nheap_largest_before_console_ram=",
+                            "\nconsole_ram_bytes=", "\nemulator_heap_blocks=", "\nemulator_heap_bytes=",
+                            "\nemulator_heap_peak_bytes=", "\nemulator_heap_largest_request=",
+                            "\nsmall_pool_used_bytes=", "\nsmall_pool_bytes=", "\nnative_pack_heap_bytes=",
+                            "\npal_pages_heap_bytes=", "\ngl_triangles_mode="};
+    uint32_t values[] = {0, request, largest, total, heap_free_at_start, heap_largest_at_start,
+                         heap_free_before_console, heap_largest_before_console, HB_APP_AUX_BLOCK ? 2u << 20 : 0,
+                         retail_heap_blocks(), retail_heap_bytes(), retail_heap_peak(), retail_heap_largest_request(),
+                         retail_small_used(), retail_small_size(), retail_native_bytes(),
+                         retail_pages_bytes(), (uint32_t)nano_gl_mode};
+    write_record(DISC_DIRECTORY "/memory.txt", fields, values, sizeof(values) / sizeof(values[0]));
+}
+/* GL test timing: one line per 10 s window, appended to timing.txt. */
+static char timing_log[2048];
+static unsigned timing_len, timing_windows;
+static uint32_t busy_us, window_busy_us, window_video_start;
+static void timing_text(const char *t) {
+    while (*t && timing_len < sizeof(timing_log) - 1) timing_log[timing_len++] = *t++;
+}
+static void timing_number(uint32_t v) {
+    char digits[10];
+    unsigned n = 0;
+    do { digits[n++] = '0' + v % 10; v /= 10; } while (v);
+    while (n && timing_len < sizeof(timing_log) - 1) timing_log[timing_len++] = digits[--n];
+}
+static void save_timing(uint32_t elapsed_us, uint32_t shown, uint32_t emulated, uint32_t busy) {
+    if (timing_len > sizeof(timing_log) - 200) return;
+    if (!timing_windows++) timing_text("mode window elapsed_ms shown_frames shown_fps_x10 ps1_frames ps1_fps_x10 core_us_per_ps1_frame core_busy_pct\n");
+    timing_text(nano_gl_mode ? "gl-triangles " : "software ");
+    timing_number(timing_windows); timing_text(" ");
+    timing_number(elapsed_us / 1000); timing_text(" ");
+    timing_number(shown); timing_text(" ");
+    timing_number((uint32_t)((uint64_t)shown * 10000000u / elapsed_us)); timing_text(" ");
+    timing_number(emulated); timing_text(" ");
+    timing_number((uint32_t)((uint64_t)emulated * 10000000u / elapsed_us)); timing_text(" ");
+    timing_number(emulated ? busy / emulated : 0); timing_text(" ");
+    timing_number((uint32_t)((uint64_t)busy * 100u / elapsed_us)); timing_text("\n");
+    hb_fs_write(DISC_DIRECTORY "/timing.txt", timing_log, timing_len);
 }
 extern uint8_t retail_stack[], retail_stack_top[];
 static unsigned callbacks, drawn, surface_redraws;
@@ -105,7 +146,10 @@ void retail_frame_complete(bool redrawn) {
         recorded_picture = true;
         window_start = now;
         last_video = retail_video_frames();
+        window_video_start = last_video;
+        window_busy_us = busy_us;
         startup_progress("first game picture drawn");
+        write_memory_record("first game picture", 0, hb_os_heap_largest(), hb_os_heap_free());
     } else if ((drawn & (drawn - 1)) == 0 || (drawn % 2048) == 0) {
         startup_progress(recorded_picture ? "game picture drawn" : "waiting for game video");
     }
@@ -118,6 +162,9 @@ void retail_frame_complete(bool redrawn) {
             bool first = !sample_ms;
             sample_ms = elapsed / 1000u;
             sample_frames = window_frames;
+            save_timing(elapsed, window_frames, video - window_video_start, busy_us - window_busy_us);
+            window_video_start = video;
+            window_busy_us = busy_us;
             window_start = now;
             window_frames = 0;
             if (first) save_fps();
@@ -133,11 +180,16 @@ const char *core_start(void) {
     if (!ps1_demo) {
         if (!retail_media_ready())
             return "Invalid PS1 disc index";
+        heap_free_at_start = hb_os_heap_free();
+        heap_largest_at_start = hb_os_heap_largest();
+        nano_gl_mode = nano_video && nano_video->triangles && hb_fs_exists(DISC_DIRECTORY "/gl-triangles.txt");
         if (HB_APP_AUX_BLOCK) {
             hb_os_free(HB_APP_AUX_BLOCK);
             HB_APP_AUX_BLOCK = NULL;
         }
         uint32_t largest = hb_os_heap_largest();
+        heap_free_before_console = hb_os_heap_free();
+        heap_largest_before_console = largest;
         const size_t console_ram = 2 * 1024 * 1024;
         if (largest < console_ram || !(HB_APP_AUX_BLOCK = hb_os_alloc(console_ram))) {
             write_memory_record("console allocation failed", console_ram, largest, hb_os_heap_free());
@@ -260,7 +312,9 @@ bool core_frame(unsigned keys) {
     if (!ps1_demo) {
         ++callbacks;
         if (callbacks == 1) startup_progress("entering first CPU slice");
+        uint32_t started = hb_time_uptime_us();
         bool ok = retail_step_on_stack(keys) && !retail_media_error();
+        busy_us += hb_time_uptime_us() - started;
         if (!ok) {
             write_memory_record("core stopped", retail_failed_request(), hb_os_heap_largest(), hb_os_heap_free());
             startup_progress("core stopped");

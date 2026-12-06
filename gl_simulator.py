@@ -50,6 +50,7 @@ class GLPanel:
             "glBufferSubData": "iiiB",
             "glTexImage2D": "iiiiiiiiB",
             "glGetError": "",
+            "glLoadMatrixf": "M",
         }
         for name, sig in specs.items():
             if name not in machine.syms:
@@ -73,6 +74,8 @@ class GLPanel:
                         args.append(C.c_double(value) if name == "glOrthof" else C.c_float(value))
                     elif kind == "P":
                         args.append(C.c_void_p(x))
+                    elif kind == "M":
+                        args.append((C.c_float * 16).from_buffer_copy(mu.mem_read(x, 64)))
                     elif kind == "D":
                         args.append((C.c_uint * words[0]).from_buffer_copy(mu.mem_read(x, 4 * words[0])))
                     elif kind == "O":

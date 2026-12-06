@@ -60,6 +60,7 @@ def main():
     p.add_argument("--largest-block", type=int, default=4 << 20)
     p.add_argument("--heap", default="2,1,0.5,0.5", help="heap blocks in MiB")
     p.add_argument("--save-picture", type=Path)
+    p.add_argument("--gl", action="store_true", help="GL triangle test mode: capture untextured triangles")
     args = p.parse_args()
 
     media = library["DiscImage"](library["DISC"]["track_path"](args.cue))
@@ -78,6 +79,8 @@ def main():
     initial = args.picture.read_bytes()
     m.u.mem_write(pixels, initial)
     m.u.mem_write(syms["has_picture"], b"\1")
+    if args.gl:
+        m.u.mem_write(syms["nano_gl_mode"], b"\1")
     reference = args.reference.read_text().splitlines()
 
     build = (args.artifacts / "ps1") if args.artifacts else arcade / "ps1" / "build"
@@ -149,7 +152,22 @@ def main():
         done = int.from_bytes(m.u.mem_read(syms["drawn"], 4), "little") - first_frame
         if done != len(hashes):
             hashes.append(hashlib.sha256(m.u.mem_read(pixels, 320 * 240 * 2)).hexdigest())
-    if args.save_picture:
+    triangles = None
+    if args.gl:
+        import struct
+        vptr, count, sx, sy, sw, sh, _ = struct.unpack("<7i", m.u.mem_read(syms["nano_gl_frame"], 28))
+        raw = bytes(m.u.mem_read(vptr, count * 8)) if count else b""
+        triangles = count // 3
+        if args.save_picture:
+            from PIL import Image, ImageDraw
+            img = Image.new("RGB", (sw, sh))
+            draw = ImageDraw.Draw(img)
+            for t in range(triangles):  # preview: flat average colour per triangle
+                v = [struct.unpack_from("<hhBBBB", raw, (3 * t + k) * 8) for k in range(3)]
+                fill = tuple(sum(p[c] for p in v) // 3 for c in (2, 3, 4))
+                draw.polygon([(p[0] - sx, p[1] - sy) for p in v], fill=fill)
+            img.resize((320, 240)).save(args.save_picture)
+    elif args.save_picture:
         from PIL import Image
         raw = bytes(m.u.mem_read(pixels, 320 * 240 * 2))
         Image.frombytes("RGB", (320, 240), raw, "raw", "BGR;16").save(args.save_picture)
@@ -165,6 +183,7 @@ def main():
         stages={k: v / args.updates for k, v in stages.most_common()},
         share={k: round(v / total, 4) for k, v in stages.most_common()},
         top_functions=[(k, v / args.updates, stage_of(k)) for k, v in per_func.most_common(40)],
+        gl_triangles=triangles,
         reference_matches=sum(a == b for a, b in zip(hashes, reference[1:])),
         hashes=hashes,
     )

@@ -91,7 +91,18 @@ static uint32_t rgb565(unsigned v) {
     return 0xff000000u | ((r<<3|r>>2)<<16) | ((g<<2|g>>4)<<8) | (b<<3|b>>2);
 }
 #endif
+#ifdef NANO_PS1_DISC
+#include "ps1/retail/nano-gl.h"
+#endif
 static void render(void) {
+#ifdef NANO_PS1_DISC
+    if (nano_gl_mode) {
+        if (nano_video && nano_video->triangles)
+            nano_video->triangles(nano_gl_frame.vertices, nano_gl_frame.count, nano_gl_frame.x, nano_gl_frame.y,
+                                  nano_gl_frame.w, nano_gl_frame.h, left, gw, gh, wide);
+        return;
+    }
+#endif
     const uint16_t *src = core_pixels();
     if (nano_video) {
         nano_video->game(src,screen_width,screen_height,stride,left,gw,gh,wide);
