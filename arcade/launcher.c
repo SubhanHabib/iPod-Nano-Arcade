@@ -23,9 +23,9 @@ static const struct {
     uint32_t hash;
     bool rgba_tiles;
 } systems[] = {
-    {"Genesis / Mega Drive", BUNDLE "genesis.hbapp", "/Data/Genesis/graphics.txt", GENESIS_HASH, true},
+    {"Genesis / Mega Drive", BUNDLE "genesis.hbapp", "/Data/Genesis/graphics.txt", GENESIS_HASH, false},
     {"Game Boy / Color", BUNDLE "pocket.hbapp", "/Data/Pocket/graphics.txt", POCKET_HASH, true},
-    {"Game Boy Advance", BUNDLE "advance.hbapp", "/Data/Advance/graphics.txt", ADVANCE_HASH, true},
+    {"Game Boy Advance", BUNDLE "advance.hbapp", "/Data/Advance/graphics.txt", ADVANCE_HASH, false},
     {"PlayStation", BUNDLE "ps1.hbapp", "/Data/PS1/graphics.txt", PS1_HASH, true},
 };
 enum { COUNT = sizeof(systems) / sizeof(systems[0]), FIRST_ROW = 58, ROW_HEIGHT = 64 };

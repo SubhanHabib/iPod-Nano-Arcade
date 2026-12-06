@@ -33,6 +33,7 @@ static union {
 static int panel_w, panel_h, game_w, game_h, left, width_out, height_out;
 static bool landscape, initialized, geometry_dirty;
 static GLuint native_texture;
+static int tile_alloc[GAME_ROWS * GAME_COLS]; /* allocated pitch per tile, 0 = none */
 static int native_stride;
 static bool use_native, try_native, rgba_tiles;
 static const char *graphics_log;
@@ -130,7 +131,8 @@ static void game(const uint16_t *pixels, int w, int h, int stride, int x, int dw
     if (show_fps) count_picture(pixels,w,h,stride);
     if (game_w != w || game_h != h || native_stride != stride) {
         geometry_dirty = true;
-        try_native = !rgba_tiles;
+        /* NPOT textures garbled GBA on the MBX: always use power-of-two tiles. */
+        try_native = false;
         native_stride = stride;
     }
     geometry_dirty |=
@@ -183,8 +185,17 @@ static void game(const uint16_t *pixels, int w, int h, int stride, int x, int dw
             } else {
                 for (int row = 0; row < th; ++row)
                     memcpy(scratch.rgb + row * pitch, pixels + (ty + row) * stride + tx, tw * sizeof(uint16_t));
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, pitch, ROWS, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5,
-                             scratch.rgb);
+                /* Allocate once, then update in place: reallocating every frame
+                   makes the driver orphan and copy each texture. */
+                int slot = (ty / ROWS) * GAME_COLS + tx / tile_width;
+                if (tile_alloc[slot] != pitch) {
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, pitch, ROWS, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5,
+                                 scratch.rgb);
+                    tile_alloc[slot] = pitch;
+                } else {
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pitch, th, GL_RGB, GL_UNSIGNED_SHORT_5_6_5,
+                                    scratch.rgb);
+                }
             }
         }
     record_upload(glGetError() == GL_NO_ERROR ? (rgba_tiles ? "OpenGL ES 1.1: RGBA tiles\n"
@@ -202,6 +213,7 @@ void arcade_gl_menu(void) {
         native_texture = 0;
     }
     glDeleteTextures(GAME_SLOTS, game_textures);
+    memset(tile_alloc, 0, sizeof(tile_alloc));
     memset(game_textures, 0, sizeof(game_textures));
     geometry_dirty = true;
     clear(0);
