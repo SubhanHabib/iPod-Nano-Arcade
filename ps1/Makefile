@@ -14,7 +14,7 @@ $(BUILD)/GpuTest.exe: gpu-test.s wrap-exe.py | $(BUILD)
 	$(PYTHON) wrap-exe.py $(BUILD)/demo.bin $@
 $(BUILD)/$(APP_NAME).reloc.elf: $(BUILD)/GpuTest.exe $(PSXE)/dev/gpu.c $(PSXE)/cpu.h $(PSXE)/dev/gpu.h
 
-PCSX := $(ROOT)/.deps/nano-pcsx
+PCSX ?= $(ROOT)/.deps/nano-pcsx
 NEWLIB := $(ROOT)/.deps/nano-newlib/usr
 CLIB := $(NEWLIB)/lib/arm-none-eabi/newlib/thumb/nofp
 RETAIL_OBJS := $(addprefix $(BUILD)/retail-,bridge.o files.o arena.o) $(BUILD)/native-hash.o
