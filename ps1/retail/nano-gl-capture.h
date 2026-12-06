@@ -172,7 +172,24 @@ void nano_gl_flip(void) {
  int sx = gpu.screen.src_x, sy = gpu.screen.src_y, sw = gpu.screen.hres, sh = gpu.screen.vres;
  if (sw <= 0) sw = 320;
  if (sh <= 0) sh = 240;
- if (!nano_gl_cur_n) nano_gl_show_vram(sx, sy, sw, sh);
+ /* A frame is complete when the game shows another buffer. Games that draw
+    over several vsyncs keep accumulating; single-buffered ones publish
+    after a few flips without a swap. */
+ static int last_x = -1, last_y = -1, waits;
+ if (nano_gl_cur_n && sx == last_x && sy == last_y && ++waits < 3 &&
+     nano_gl_cur_n + 64 < NANO_GL_MAX_VERTICES && nano_gl_cur_b + 8 < NANO_GL_MAX_BATCHES)
+  return;
+ waits = 0; last_x = sx; last_y = sy;
+ if (!nano_gl_cur_n) {
+  /* Games at 30 fps flip twice per frame: keep the last frame unless the
+     display area was uploaded to (videos, still pictures). */
+  static uint32_t shown;
+  uint32_t v = 0;
+  for (int x = sx; x < sx + sw; x += 64) v = v * 31 + nano_gl_page_gen[((sy & 511) >> 8) * 16 + ((x & 1023) >> 6)];
+  if (v == shown && nano_gl_frame.serial) return;
+  shown = v;
+  nano_gl_show_vram(sx, sy, sw, sh);
+ }
  sx = sy = 0; /* captured coordinates are relative to the drawing area */
  char *other = (char *)nano_gl_buffer() + ((char *)nano_gl_cur_batches == (char *)nano_gl_buffer() ? NANO_GL_HALF : 0);
  nano_gl_batch_t *ob = (nano_gl_batch_t *)other;

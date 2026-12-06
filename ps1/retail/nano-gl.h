@@ -8,7 +8,7 @@ typedef arcade_gl_batch_t nano_gl_batch_t;
    table then vertices: one half is captured while the other is shown. */
 enum {
     NANO_GL_HALF = 320 * 240 * 2 / 2,
-    NANO_GL_MAX_BATCHES = 256,
+    NANO_GL_MAX_BATCHES = 1024,
     NANO_GL_MAX_VERTICES = (NANO_GL_HALF - NANO_GL_MAX_BATCHES * sizeof(nano_gl_batch_t)) / sizeof(nano_gl_vertex_t) / 3 * 3,
 };
 extern int nano_gl_mode;

@@ -32,7 +32,7 @@ $(BUILD)/native-hash.o: $(PCSX)/deps/libretro-common/hash/lrc_hash.c | $(BUILD)
 	$(CC) $(PORT_FLAGS) -c $< -o $@
 $(BUILD)/retail-files.o: native/pack.h native/accepted.inc
 $(BUILD)/retail-arena.o: native/pack.h
-$(PCSX)/nano-pcsx.a: native/dispatch.h native/pack.h retail/pcsx.mk retail/scanout.patch retail/main-ram.patch retail/sound-ram.patch retail/cpu-slice.patch retail/nano-poll-loop.h retail/dither.patch retail/memory-card.patch
+$(PCSX)/nano-pcsx.a: native/dispatch.h native/pack.h retail/pcsx.mk retail/scanout.patch retail/main-ram.patch retail/sound-ram.patch retail/cpu-slice.patch retail/nano-poll-loop.h retail/dither.patch retail/memory-card.patch retail/nano-gl.h retail/nano-gl-capture.h ../video.h
 	$(MAKE) -C $(PCSX) -f $(CURDIR)/retail/pcsx.mk fpic= ARCH=arm BUILTIN_GPU=peops DYNAREC= TARGET=nano-pcsx.a nano-pcsx.a
 $(BUILD)/$(APP_NAME).reloc.elf: $(RETAIL_OBJS) $(PCSX)/nano-pcsx.a ../../nano-touch.h
 LDLIBS := $(RETAIL_OBJS) -Wl,--start-group $(PCSX)/nano-pcsx.a $(CLIB)/libm.a $(CLIB)/libc_nano.a $(LIBGCC) -Wl,--end-group
