@@ -48,6 +48,13 @@ void nano_vram_free(void *ptr) { (void)ptr; }
 nano_gl_batch_t *nano_gl_batch_table(int shown) {
     return (nano_gl_batch_t *)(vram + sizeof(vram)) - (2 - shown) * NANO_GL_MAX_BATCHES;
 }
+/* RGBA conversion scratch for one 256 x 256 texture, just below the batch tables. */
+uint32_t *nano_gl_scratch(void) {
+    uintptr_t end = (uintptr_t)nano_gl_batch_table(0) & ~(uintptr_t)63;
+    return (uint32_t *)end - 256 * 256;
+}
+_Static_assert(sizeof(vram) - 1024 * 1024 - 64 * 1024 >= 256 * 256 * 4 + 2 * NANO_GL_MAX_BATCHES * sizeof(nano_gl_batch_t) + 64,
+               "VRAM tail too small for GL scratch and batch tables");
 void *demo_vram(void) { return vram; }
 void *nano_main_ram(void) { return HB_APP_AUX_BLOCK; }
 size_t retail_failed_request(void) { return failed_request; }

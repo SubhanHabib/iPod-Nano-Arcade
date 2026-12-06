@@ -126,7 +126,80 @@ static int texture_width(int used) {
 }
 
 static bool tri_active;
+static void game_body(const uint16_t *pixels, int w, int h, int stride, int x, int dw, int dh, bool wide);
+/* Device timing: microseconds accumulated per stage, logged every 10 s to
+   frame-timing.txt next to the system's graphics.txt. */
+static uint32_t upload_us, disc_us;
+static uint32_t now_us(void) { return (uint32_t)hb_time_uptime_us(); }
 static void game(const uint16_t *pixels, int w, int h, int stride, int x, int dw, int dh, bool wide) {
+    uint32_t t = now_us();
+    game_body(pixels, w, h, stride, x, dw, dh, wide);
+    upload_us += now_us() - t;
+}
+static void add_time(int kind, uint32_t us) {
+    if (kind == ARCADE_TIME_DISC) disc_us += us;
+}
+static struct {
+    uint32_t start, last_end, frames, core, upload, draw, wait, disc, upload_mark, disc_mark, present_mark;
+    char text[2048];
+    int length;
+} timing;
+void arcade_gl_timing(uint32_t start, uint32_t core_end, uint32_t end, bool game_running) {
+    if (!game_running || !graphics_log) { timing.frames = 0; timing.last_end = 0; return; }
+    if (!timing.frames && !timing.start) timing.start = start;
+    if (timing.last_end) timing.wait += start - timing.last_end;
+    uint32_t up_core = timing.present_mark - timing.upload_mark, up_draw = upload_us - timing.present_mark;
+    uint32_t disc = disc_us - timing.disc_mark;
+    timing.upload_mark = upload_us; timing.disc_mark = disc_us;
+    timing.upload += up_core + up_draw;
+    timing.disc += disc;
+    timing.draw += end - core_end - up_draw;
+    timing.core += core_end - start - up_core;
+    timing.last_end = end;
+    ++timing.frames;
+    if (end - timing.start < 10000000u) return;
+    static const char header[] =
+        "seconds frames fps_x10 core_us upload_us draw_us wait_us disc_us (per frame; core excludes upload, includes disc)\n";
+    if (!timing.length) {
+        memcpy(timing.text, header, sizeof(header));
+        timing.length = sizeof(header) - 1;
+    }
+    uint32_t n = timing.frames, elapsed = end - timing.start;
+    char line[128];
+    uint32_t values[8] = {end / 1000000u, n, (uint32_t)((uint64_t)n * 10000000u / elapsed), timing.core / n,
+                          timing.upload / n, timing.draw / n, timing.wait / n, timing.disc / n};
+    int len = 0;
+    for (int i = 0; i < 8; ++i) {
+        char digits[10];
+        int d = 0;
+        uint32_t v = values[i];
+        do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v);
+        while (d) line[len++] = digits[--d];
+        line[len++] = i == 7 ? '\n' : ' ';
+    }
+    line[len] = 0;
+    if (timing.length + len >= (int)sizeof(timing.text)) { /* keep the header, drop the oldest line */
+        char *header_end = strchr(timing.text, '\n') + 1, *second = strchr(header_end, '\n') + 1;
+        memmove(header_end, second, timing.text + timing.length - second + 1);
+        timing.length -= second - header_end;
+    }
+    if (timing.length + len < (int)sizeof(timing.text)) {
+        memcpy(timing.text + timing.length, line, len + 1);
+        timing.length += len;
+    }
+    char path[64];
+    static const char name[] = "frame-timing.txt";
+    int dir = 0;
+    for (int i = 0; graphics_log[i]; ++i)
+        if (graphics_log[i] == '/') dir = i + 1;
+    if (dir + (int)sizeof(name) > (int)sizeof(path)) return;
+    memcpy(path, graphics_log, dir);
+    memcpy(path + dir, name, sizeof(name));
+    hb_fs_write(path, timing.text, timing.length);
+    timing.start = end;
+    timing.frames = timing.core = timing.upload = timing.draw = timing.wait = timing.disc = 0;
+}
+static void game_body(const uint16_t *pixels, int w, int h, int stride, int x, int dw, int dh, bool wide) {
     tri_active = false;
     if (!pixels || w <= 0 || h <= 0 || w > 320 || h > 240 || stride < w)
         return;
@@ -218,7 +291,7 @@ static GLuint tri_vbo;
 /* Blocks are 32 to 256 texels square; the cache is bounded by bytes, and
    a frame converts at most UPLOADS_PER_FRAME of them (the rest draw
    untextured and catch up on later frames). */
-enum { TEXTURE_CACHE = 384, TEXTURE_BYTES = 2 * 1024 * 1024, UPLOADS_PER_FRAME = 48 };
+enum { TEXTURE_CACHE = 384, TEXTURE_BYTES = 4 * 1024 * 1024, UPLOADS_PER_FRAME = 48 };
 static struct { uint32_t key, version, used, bytes; GLuint name; } tex_cache[TEXTURE_CACHE];
 static uint32_t tex_clock, tex_bytes;
 static unsigned tex_uploads, tex_failures, frame_uploads;
@@ -254,9 +327,10 @@ static bool bind_page(const arcade_gl_batch_t *b) {
         }
     if (frame_uploads >= UPLOADS_PER_FRAME) return false;
     ++frame_uploads;
+    uint32_t started = now_us();
     int size, slot = lru_slot(false);
-    const uint16_t *texels = tri_texels(key, b->version, &size);
-    uint32_t bytes = size * size * 2;
+    const uint32_t *texels = tri_texels(key, b->version, &size);
+    uint32_t bytes = size * size * 4;
     evict(slot);
     for (int i; tex_bytes + bytes > TEXTURE_BYTES && (i = lru_slot(true)) >= 0;) evict(i);
     if (!tex_cache[slot].name) glGenTextures(1, &tex_cache[slot].name);
@@ -265,9 +339,11 @@ static bool bind_page(const arcade_gl_batch_t *b) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size, size, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, texels);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
     ++tex_uploads;
-    if (glGetError() != GL_NO_ERROR) {
+    GLenum error = glGetError();
+    upload_us += now_us() - started;
+    if (error != GL_NO_ERROR) {
         ++tex_failures;
         return false;
     }
@@ -350,7 +426,7 @@ static void draw_triangles(void) {
     glVertexPointer(2, GL_FLOAT, 4 * sizeof(GLfloat), 0);
     glTexCoordPointer(2, GL_FLOAT, 4 * sizeof(GLfloat), (const void *)(2 * sizeof(GLfloat)));
 }
-const arcade_video_t arcade_gl = {clear, dot, game, .primitives = primitives};
+const arcade_video_t arcade_gl = {clear, dot, game, .primitives = primitives, .add_time = add_time};
 void arcade_gl_menu(void) {
     fps=(fps_meter_t){0}; have_signature=false;
     game_w = 0;
@@ -447,6 +523,7 @@ static void fps_dot(int x,int y,uint32_t color) {
     if (landscape) dot(panel_w-1-y,x,color); else dot(x,y,color);
 }
 void arcade_gl_present(void) {
+    timing.present_mark = upload_us;
     if (show_fps && game_w) {
         fps_tick(&fps,hb_time_uptime_us());
         fps_number(fps.value,42,5,fps_dot);

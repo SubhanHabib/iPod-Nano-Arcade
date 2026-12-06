@@ -93,7 +93,7 @@ static unsigned nano_gl_block(int umin, int umax, int vmin, int vmax, int *du, i
    return code << 8 | ou >> 4 << 4 | ov >> 4;
   }
  *du = *dv = 0;
- return 0;
+ return 0; /* code 0: the whole 256 x 256 page */
 }
 static void nano_gl_rect(uint32_t key, int x0, int y0, int x1, int y1, uint32_t c, int u0, int v0) {
  int u1 = u0 + (x1 - x0), v1 = v0 + (y1 - y0), du = 0, dv = 0;
@@ -179,13 +179,15 @@ static int nano_gl_capture(unsigned cmd, const uint32_t *list) {
 /* When a frame drew nothing (videos, still pictures), show the VRAM display
    area itself as 15-bit textured quads. */
 static void nano_gl_show_vram(int sx, int sy, int sw, int sh) {
- for (int x = sx; x < sx + sw;) {
-  int page = (x & 1023) / 64, u0 = (x & 1023) - page * 64, cw = 256 - u0;
-  if (cw > sx + sw - x) cw = sx + sw - x;
-  uint32_t tpage = page | ((sy & 511) >> 8) << 4 | 2 << 7;
-  nano_gl_rect(nano_gl_key(1, 1, 0, tpage, 0), x - sx, 0, x - sx + cw, sh, 0, u0, sy & 255);
-  x += cw;
- }
+ for (int y = 0; y < sh; y += 112)
+  for (int x = sx; x < sx + sw;) {
+   int page = (x & 1023) / 64, u0 = (x & 1023) - page * 64, cw = 112 - (u0 & 15);
+   if (cw > sx + sw - x) cw = sx + sw - x;
+   int ch = sh - y < 112 ? sh - y : 112, v = (sy + y) & 511;
+   uint32_t tpage = page | (v >> 8) << 4 | 2 << 7;
+   nano_gl_rect(nano_gl_key(1, 1, 0, tpage, 0), x - sx, y, x - sx + cw, y + ch, 0, u0, v & 255);
+   x += cw;
+  }
 }
 
 /* Called when the PS1 shows a new picture: copy this frame's primitives that
@@ -244,12 +246,16 @@ void nano_gl_flip(void) {
  nano_gl_cur_n = nano_gl_cur_b = 0;
 }
 
-static inline uint16_t nano_gl_5551(uint16_t p) {
- return p ? (p & 31) << 11 | (p >> 5 & 31) << 6 | (p >> 10 & 31) << 1 | 1 : 0;
+/* RGBA8888 bytes (GL_RGBA, GL_UNSIGNED_BYTE: the format proven on the
+   device); colour 0 is transparent. */
+static inline uint32_t nano_gl_rgba(uint16_t p) {
+ if (!p) return 0;
+ uint32_t r = p & 31, g = p >> 5 & 31, b = p >> 10 & 31;
+ return 0xff000000u | (b << 3 | b >> 2) << 16 | (g << 3 | g >> 2) << 8 | (r << 3 | r >> 2);
 }
-/* RGBA5551 texels for a batch's block, in the 128 KiB scratch buffer. */
-const uint16_t *nano_gl_texels(uint32_t key, uint32_t version, int *size) {
- uint16_t *out = nano_gl_scratch(), lut[256];
+/* RGBA8888 texels for a batch's block, in the 128 KiB scratch buffer. */
+const uint32_t *nano_gl_texels(uint32_t key, uint32_t version, int *size) {
+ uint32_t *out = nano_gl_scratch(), lut[256];
  const uint16_t *vram = gpu.vram;
  unsigned block = version >> 22;
  int s = 256 >> (block >> 8), bu = (block >> 4 & 15) * 16, bv = (block & 15) * 16;
@@ -257,7 +263,7 @@ const uint16_t *nano_gl_texels(uint32_t key, uint32_t version, int *size) {
  int cx = (key >> 7 & 63) * 16, cy = key >> 13 & 511;
  if (depth < 2) {
   const uint16_t *clut = vram + cy * 1024;
-  for (int i = 0; i < (depth ? 256 : 16); ++i) lut[i] = nano_gl_5551(clut[(cx + i) & 1023]);
+  for (int i = 0; i < (depth ? 256 : 16); ++i) lut[i] = nano_gl_rgba(clut[(cx + i) & 1023]);
  }
  for (int row = 0; row < s; ++row) {
   const uint16_t *src = vram + ((py + bv + row) & 511) * 1024;
@@ -272,10 +278,10 @@ const uint16_t *nano_gl_texels(uint32_t key, uint32_t version, int *size) {
     out[0] = lut[h & 255]; out[1] = lut[h >> 8];
    }
   else
-   for (int j = bu; j < bu + s; ++j) *out++ = nano_gl_5551(src[(px + j) & 1023]);
+   for (int j = bu; j < bu + s; ++j) *out++ = nano_gl_rgba(src[(px + j) & 1023]);
  }
  *size = s;
  ++nano_gl_frame.uploads;
- nano_gl_frame.upload_bytes += s * s * 2;
+ nano_gl_frame.upload_bytes += s * s * 4;
  return nano_gl_scratch();
 }

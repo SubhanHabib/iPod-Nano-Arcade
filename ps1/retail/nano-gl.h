@@ -15,9 +15,9 @@ enum {
 extern int nano_gl_mode;
 void *nano_gl_buffer(void);
 nano_gl_batch_t *nano_gl_batch_table(int shown); /* NANO_GL_MAX_BATCHES entries */
-uint16_t *nano_gl_scratch(void); /* 128 KiB, texture conversion */
+uint32_t *nano_gl_scratch(void); /* 128 KiB, texture conversion */
 void nano_gl_flip(void);
-const uint16_t *nano_gl_texels(uint32_t key, uint32_t version, int *size);
+const uint32_t *nano_gl_texels(uint32_t key, uint32_t version, int *size);
 extern struct nano_gl_frame {
     const nano_gl_vertex_t *vertices;
     const nano_gl_batch_t *batches;

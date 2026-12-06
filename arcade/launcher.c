@@ -249,8 +249,11 @@ void gl_app_frame(int w,int h,uint32_t frame) {
 #endif
     hb_spoint_t touch;
     hb_surface_touch_read(&touch);
+    uint32_t start = (uint32_t)hb_time_uptime_us();
     dispatch(&touch);
+    uint32_t core_end = (uint32_t)hb_time_uptime_us();
     arcade_gl_present();
+    arcade_gl_timing(start, core_end, (uint32_t)hb_time_uptime_us(), game_frame != 0);
 #ifdef VBA_HASH
     if (test_phase && game_frame && goodboy_after_present()) {
         if (!unload()) return;
