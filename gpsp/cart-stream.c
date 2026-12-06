@@ -47,10 +47,88 @@ static bool read_exact(void *dest, size_t length) {
     return true;
 }
 
+
+/* Environment check (/Data/Advance/bench.txt): CPU loop speed, cached-memory
+   read speed for static, heap and stack buffers, and cartridge read speed.
+   Each result line is written before the next test, so a crash leaves the
+   lines that finished. Results go to /Data/Advance/bench-result.txt. */
+static char bench_text[1024];
+static unsigned bench_len;
+static void bench_line(const char *name, uint32_t a, uint32_t b) {
+    uint32_t v[2] = {a, b};
+    while (*name && bench_len < sizeof(bench_text) - 32) bench_text[bench_len++] = *name++;
+    for (int i = 0; i < 2; ++i) {
+        char d[10]; int n = 0; uint32_t x = v[i];
+        bench_text[bench_len++] = ' ';
+        do { d[n++] = (char)('0' + x % 10); x /= 10; } while (x);
+        while (n) bench_text[bench_len++] = d[--n];
+    }
+    bench_text[bench_len++] = '\n';
+    hb_fs_write("/Data/Advance/bench-result.txt", bench_text, bench_len);
+}
+static volatile uint32_t bench_sink;
+/* Reads `bytes` of buf `passes` times; returns microseconds. */
+static uint32_t bench_read(const uint32_t *buf, uint32_t bytes, uint32_t passes) {
+    uint32_t sum = 0, start = (uint32_t)hb_time_uptime_us();
+    for (uint32_t p = 0; p < passes; ++p)
+        for (uint32_t i = 0; i < bytes / 4; i += 4) sum += buf[i] + buf[i + 1] + buf[i + 2] + buf[i + 3];
+    bench_sink = sum;
+    return (uint32_t)hb_time_uptime_us() - start;
+}
+static uint32_t bench_write(uint32_t *buf, uint32_t bytes, uint32_t passes) {
+    uint32_t start = (uint32_t)hb_time_uptime_us();
+    for (uint32_t p = 0; p < passes; ++p)
+        for (uint32_t i = 0; i < bytes / 4; ++i) buf[i] = i + p;
+    return (uint32_t)hb_time_uptime_us() - start;
+}
+/* MB/s from 16 MiB of traffic. */
+#define BENCH_MBS(us) ((uint32_t)(16u * 1000000u / ((us) ? (us) : 1)))
+static void gpsp_bench(const char *cart) {
+    bench_len = 0;
+    bench_line("# test value_a value_b (us, then MB/s or loops per us x1000)", 0, 0);
+    uint32_t n = 20000000u, start = (uint32_t)hb_time_uptime_us();
+    __asm__ volatile("1: subs %0, %0, #1\n bne 1b" : "+r"(n) : : "cc");
+    uint32_t us = (uint32_t)hb_time_uptime_us() - start;
+    bench_line("alu_20M_loops_us loops_per_us_x1000", us, (uint32_t)(20000000ull * 1000u / (us ? us : 1)));
+    uint32_t *st = (uint32_t *)transfer;
+    us = bench_read(st, 4096, 4096); bench_line("static_4k_read us MBps", us, BENCH_MBS(us));
+    us = bench_read(st, 32768, 512); bench_line("static_32k_read us MBps", us, BENCH_MBS(us));
+    us = bench_write(st, 32768, 512); bench_line("static_32k_write us MBps", us, BENCH_MBS(us));
+    uint32_t stack[1024];
+    for (int i = 0; i < 1024; ++i) stack[i] = (uint32_t)i;
+    us = bench_read(stack, 4096, 4096); bench_line("stack_4k_read us MBps", us, BENCH_MBS(us));
+    uint32_t *heap = hb_os_alloc(256 * 1024);
+    if (heap) {
+        us = bench_read(heap, 4096, 4096); bench_line("heap_4k_read us MBps", us, BENCH_MBS(us));
+        us = bench_read(heap, 256 * 1024, 64); bench_line("heap_256k_read us MBps", us, BENCH_MBS(us));
+        us = bench_write(heap, 256 * 1024, 64); bench_line("heap_256k_write us MBps", us, BENCH_MBS(us));
+        start = (uint32_t)hb_time_uptime_us();
+        for (int i = 0; i < 16; ++i) memcpy(heap, heap + 32768, 128 * 1024);
+        us = (uint32_t)hb_time_uptime_us() - start;
+        bench_line("heap_memcpy_2MiB us MBps", us, (uint32_t)(2000000u / (us ? us : 1)));
+        hb_os_free(heap);
+    } else {
+        bench_line("heap_256k_alloc_failed largest", hb_os_heap_largest(), hb_os_heap_free());
+    }
+    if (cart && hb_fs_size(cart) >= (1u << 20) && nano_disc_open(cart)) {
+        start = (uint32_t)hb_time_uptime_us();
+        uint32_t got = 0;
+        while (got < (1u << 20)) { uint32_t k = nano_disc_read(transfer, sizeof(transfer)); if (!k) break; got += k; }
+        nano_disc_close();
+        us = (uint32_t)hb_time_uptime_us() - start;
+        bench_line("cart_read_1MiB us KBps", us, (uint32_t)((uint64_t)got * 1000000u / 1024u / (us ? us : 1)));
+        start = (uint32_t)hb_time_uptime_us();
+        nano_disc_open(cart); nano_disc_close();
+        bench_line("cart_open_close us", (uint32_t)hb_time_uptime_us() - start, 0);
+    }
+    bench_line("heap_largest heap_free", hb_os_heap_largest(), hb_os_heap_free());
+    bench_line("done", 0, 0);
+}
 const char *gpsp_cart_open(size_t *size) {
     const char *fallback = "/Data/Advance/Game.gba";
     path = nano_library_cart(fallback);
     if (gpsp_testing()) path = fallback;
+    if (hb_fs_exists("/Data/Advance/bench.txt")) gpsp_bench(path);
     bool external = hb_fs_size(path) != 0;
     if (!external && path != fallback) return "Missing library cartridge";
     *size = external ? hb_fs_size(path) : (size_t)(demo_end - demo);
