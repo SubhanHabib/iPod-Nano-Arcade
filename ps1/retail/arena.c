@@ -42,6 +42,12 @@ void *nano_vram_calloc(size_t count, size_t bytes) {
     return memset(vram, 0, count * bytes);
 }
 void nano_vram_free(void *ptr) { (void)ptr; }
+/* gpulib sizes VRAM for psx_gpu's 2 MiB; dfxvideo uses only the first
+   1 MiB after the guard, so GL mode keeps its batch tables at the end. */
+#include "nano-gl.h"
+nano_gl_batch_t *nano_gl_batch_table(int shown) {
+    return (nano_gl_batch_t *)(vram + sizeof(vram)) - (2 - shown) * NANO_GL_MAX_BATCHES;
+}
 void *demo_vram(void) { return vram; }
 void *nano_main_ram(void) { return HB_APP_AUX_BLOCK; }
 size_t retail_failed_request(void) { return failed_request; }
