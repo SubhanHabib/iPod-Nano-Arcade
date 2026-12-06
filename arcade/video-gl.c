@@ -35,7 +35,9 @@ static bool landscape, initialized, geometry_dirty;
 static GLuint native_texture;
 static int tile_alloc[GAME_ROWS * GAME_COLS]; /* allocated pitch per tile, 0 = none */
 static int native_stride;
-static bool use_native, try_native, rgba_tiles;
+static bool use_native, try_native, rgba_tiles, finish_probe;
+static uint32_t tile_hash[GAME_ROWS * GAME_COLS];
+static uint32_t game_draw_us, controls_us, finish_us, tiles_uploaded;
 static const char *graphics_log;
 static const char *last_upload_mode;
 
@@ -70,6 +72,20 @@ void arcade_gl_select(const char *log_path, bool use_rgba_tiles) {
     }
     graphics_log = log_path;
     last_upload_mode = NULL;
+    /* gl-finish.txt beside graphics.txt: read one pixel after drawing, which
+       waits for the GPU, so wait_us then excludes GPU time. */
+    finish_probe = false;
+    if (log_path) {
+        char path[64];
+        int dir = 0;
+        for (int i = 0; log_path[i]; ++i)
+            if (log_path[i] == '/') dir = i + 1;
+        if (dir + 14 <= (int)sizeof(path)) {
+            memcpy(path, log_path, dir);
+            memcpy(path + dir, "gl-finish.txt", 14);
+            finish_probe = hb_fs_exists(path);
+        }
+    }
 }
 
 static void record_upload(const char *mode) {
@@ -127,7 +143,11 @@ static int texture_width(int used) {
 
 static bool tri_active;
 static void game_body(const uint16_t *pixels, int w, int h, int stride, int x, int dw, int dh, bool wide);
-/* Device timing: microseconds accumulated per stage, logged every 10 s to
+/* Columns, per frame: core excludes upload and includes disc; draw = game_draw
+   + controls + finish, CPU time inside the frame callback; finish is the GPU
+   wait, measured only when gl-finish.txt exists; wait is time outside the
+   callback, including the OS buffer swap; tiles_x10 = game tiles uploaded x10.
+   Device timing: microseconds accumulated per stage, logged every 10 s to
    frame-timing.txt next to the system's graphics.txt. */
 static uint32_t upload_us, disc_us;
 static uint32_t now_us(void) { return (uint32_t)hb_time_uptime_us(); }
@@ -145,7 +165,12 @@ static struct {
     int length;
 } timing;
 void arcade_gl_timing(uint32_t start, uint32_t core_end, uint32_t end, bool game_running) {
-    if (!game_running || !graphics_log) { timing.frames = 0; timing.last_end = 0; return; }
+    if (!game_running || !graphics_log) {
+        timing.frames = timing.core = timing.upload = timing.draw = timing.wait = timing.disc = 0;
+        timing.last_end = timing.start = 0;
+        game_draw_us = controls_us = finish_us = tiles_uploaded = 0;
+        return;
+    }
     if (!timing.frames && !timing.start) timing.start = start;
     if (timing.last_end) timing.wait += start - timing.last_end;
     uint32_t up_core = timing.present_mark - timing.upload_mark, up_draw = upload_us - timing.present_mark;
@@ -159,23 +184,24 @@ void arcade_gl_timing(uint32_t start, uint32_t core_end, uint32_t end, bool game
     ++timing.frames;
     if (end - timing.start < 10000000u) return;
     static const char header[] =
-        "seconds frames fps_x10 core_us upload_us draw_us wait_us disc_us (per frame; core excludes upload, includes disc)\n";
+        "seconds frames fps_x10 core_us upload_us draw_us wait_us disc_us game_draw_us controls_us finish_us tiles_x10\n";
     if (!timing.length) {
         memcpy(timing.text, header, sizeof(header));
         timing.length = sizeof(header) - 1;
     }
     uint32_t n = timing.frames, elapsed = end - timing.start;
-    char line[128];
-    uint32_t values[8] = {end / 1000000u, n, (uint32_t)((uint64_t)n * 10000000u / elapsed), timing.core / n,
-                          timing.upload / n, timing.draw / n, timing.wait / n, timing.disc / n};
+    char line[160];
+    uint32_t values[12] = {end / 1000000u, n, (uint32_t)((uint64_t)n * 10000000u / elapsed), timing.core / n,
+                           timing.upload / n, timing.draw / n, timing.wait / n, timing.disc / n,
+                           game_draw_us / n, controls_us / n, finish_us / n, tiles_uploaded * 10 / n};
     int len = 0;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 12; ++i) {
         char digits[10];
         int d = 0;
         uint32_t v = values[i];
         do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v);
         while (d) line[len++] = digits[--d];
-        line[len++] = i == 7 ? '\n' : ' ';
+        line[len++] = i == 11 ? '\n' : ' ';
     }
     line[len] = 0;
     if (timing.length + len >= (int)sizeof(timing.text)) { /* keep the header, drop the oldest line */
@@ -198,6 +224,7 @@ void arcade_gl_timing(uint32_t start, uint32_t core_end, uint32_t end, bool game
     hb_fs_write(path, timing.text, timing.length);
     timing.start = end;
     timing.frames = timing.core = timing.upload = timing.draw = timing.wait = timing.disc = 0;
+    game_draw_us = controls_us = finish_us = tiles_uploaded = 0;
 }
 static void game_body(const uint16_t *pixels, int w, int h, int stride, int x, int dw, int dh, bool wide) {
     tri_active = false;
@@ -239,8 +266,19 @@ static void game_body(const uint16_t *pixels, int w, int h, int stride, int x, i
     for (int ty = 0; ty < h; ty += ROWS)
         for (int tx = 0; tx < w; tx += tile_width) {
             int tw = extent(w - tx, tile_width), th = extent(h - ty, ROWS), pitch = texture_width(tw);
-            bind_texture(&game_textures[(ty / ROWS) * GAME_COLS + tx / tile_width]);
+            int slot = (ty / ROWS) * GAME_COLS + tx / tile_width;
             if (rgba_tiles) {
+                /* Unchanged tiles keep their texture: no conversion, upload or driver work. */
+                uint32_t hash = 2166136261u;
+                for (int row = 0; row < th; ++row) {
+                    const uint16_t *src = pixels + (ty + row) * stride + tx;
+                    for (int col = 0; col < tw; ++col) hash = (hash ^ src[col]) * 16777619u;
+                }
+                if (tile_alloc[slot] == pitch && tile_hash[slot] == hash) continue;
+                tile_hash[slot] = hash;
+                tile_alloc[slot] = pitch;
+                ++tiles_uploaded;
+                bind_texture(&game_textures[slot]);
                 /* Use the same power-of-two, byte-per-component upload as the
                    controller. Fill every texel, including the partial last tile. */
                 for (int row = 0; row < th; ++row) {
@@ -258,11 +296,11 @@ static void game_body(const uint16_t *pixels, int w, int h, int stride, int x, i
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pitch, ROWS, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                              scratch.rgba);
             } else {
+                bind_texture(&game_textures[slot]);
                 for (int row = 0; row < th; ++row)
                     memcpy(scratch.rgb + row * pitch, pixels + (ty + row) * stride + tx, tw * sizeof(uint16_t));
                 /* Allocate once, then update in place: reallocating every frame
                    makes the driver orphan and copy each texture. */
-                int slot = (ty / ROWS) * GAME_COLS + tx / tile_width;
                 if (tile_alloc[slot] != pitch) {
                     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, pitch, ROWS, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5,
                                  scratch.rgb);
@@ -439,6 +477,7 @@ void arcade_gl_menu(void) {
     }
     glDeleteTextures(GAME_SLOTS, game_textures);
     memset(tile_alloc, 0, sizeof(tile_alloc));
+    memset(tile_hash, 0, sizeof(tile_hash));
     memset(game_textures, 0, sizeof(game_textures));
     geometry_dirty = true;
     clear(0);
@@ -528,6 +567,7 @@ void arcade_gl_present(void) {
         fps_tick(&fps,hb_time_uptime_us());
         fps_number(fps.value,42,5,fps_dot);
     }
+    uint32_t t0 = now_us();
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glDisable(GL_BLEND);
@@ -550,7 +590,16 @@ void arcade_gl_present(void) {
             }
             draw(slot, game_textures[slot]);
         }
+    uint32_t t1 = now_us();
     arcade_gl_controls();
+    uint32_t t2 = now_us();
+    game_draw_us += t1 - t0;
+    controls_us += t2 - t1;
+    if (finish_probe) {
+        uint8_t pixel[4];
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        finish_us += now_us() - t2;
+    }
 }
 
 void arcade_gl_controls(void) {

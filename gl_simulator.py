@@ -54,6 +54,7 @@ class GLPanel:
             "glLoadMatrixf": "M",
             "glScalef": "fff",
             "glAlphaFunc": "if",
+            "glReadPixels": "iiiiiiO",
         }
         for name, sig in specs.items():
             if name not in machine.syms:
@@ -82,7 +83,7 @@ class GLPanel:
                     elif kind == "D":
                         args.append((C.c_uint * words[0]).from_buffer_copy(mu.mem_read(x, 4 * words[0])))
                     elif kind == "O":
-                        buf = (C.c_uint * words[0])()
+                        buf = (C.c_uint * (words[2] * words[3] if name == "glReadPixels" else words[0]))()
                         args.append(buf)
                         outputs.append((x, buf))
                     else:
