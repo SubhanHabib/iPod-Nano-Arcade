@@ -3,6 +3,7 @@
 #include "../fps-hud.h"
 #include "hb_gl_surface.h"
 #include "cores.h"
+#include "menu_art.h"
 #ifdef VBA_HASH
 #include "goodboy.h"
 static int test_phase;
@@ -22,9 +23,9 @@ static const struct {
     uint32_t hash;
     bool rgba_tiles;
 } systems[] = {
-    {"Genesis", BUNDLE "genesis.hbapp", "/Data/Genesis/graphics.txt", GENESIS_HASH, true},
-    {"Game Boy", BUNDLE "pocket.hbapp", "/Data/Pocket/graphics.txt", POCKET_HASH, true},
-    {"GB Advance", BUNDLE "advance.hbapp", "/Data/Advance/graphics.txt", ADVANCE_HASH, true},
+    {"Genesis / Mega Drive", BUNDLE "genesis.hbapp", "/Data/Genesis/graphics.txt", GENESIS_HASH, true},
+    {"Game Boy / Color", BUNDLE "pocket.hbapp", "/Data/Pocket/graphics.txt", POCKET_HASH, true},
+    {"Game Boy Advance", BUNDLE "advance.hbapp", "/Data/Advance/graphics.txt", ADVANCE_HASH, true},
     {"PlayStation", BUNDLE "ps1.hbapp", "/Data/PS1/graphics.txt", PS1_HASH, true},
 };
 enum { COUNT = sizeof(systems) / sizeof(systems[0]), FIRST_ROW = 58, ROW_HEIGHT = 64 };
@@ -52,42 +53,56 @@ static void fill(int x0,int y0,int x1,int y1,uint32_t c) {
 }
 static int text_w(const char *s,int scale){int n=0;while(s[n])++n;return n*8*scale;}
 /* iPod-style list: light nav bar, white rows, blue highlight. */
-static void nav_bar(const char *title,const char *right) {
+/* Draw a 2-bit coverage bitmap. Two blend shades keep within the 16-color UI palette. */
+static void art(const art_t *a,int x,int y,uint32_t full,uint32_t mid,uint32_t light) {
+    for (int j=0;j<a->h;++j) for (int i=0;i<a->w;++i) {
+        int k=j*a->w+i, v=(a->px[k>>2]>>((k&3)*2))&3;
+        if (v) arcade_gl.dot(x+i,y+j,(v==3?full:v==2?mid:light)|0xff000000u);
+    }
+}
+static const art_t *const system_text[]={&t_genesis,&t_gameboy,&t_advance,&t_playstation};
+static const art_t *const system_icon[]={&i_genesis,&i_gameboy,&i_advance,&i_playstation};
+static void nav_bar(const art_t *title,bool settings_link) {
     int w=panel_w;
     fill(0,0,w,54,0xf7f7f7);
-    fill(0,54,w,55,0xb2b2b2);
-    label(right?16:(w-text_w(title,2))/2,19,title,2,0x000000);
-    if (right) label(w-text_w(right,1)-10,23,right,1,0x007aff);
+    fill(0,54,w,55,0xb0b0b0);
+    art(title,settings_link?16:(w-title->w)/2,(54-title->h)/2,0x000000,0x5c5c5c,0xb0b0b0);
+    if (settings_link) art(&t_settings,w-t_settings.w-12,(54-t_settings.h)/2,0x007aff,0x007aff,0xb0b0b0);
 }
-static void row(int i,const char *text,const char *value,bool hot) {
+static void chevron(int x,int y,uint32_t c) {
+    for (int k=0;k<6;++k){ fill(x+k,y+k,x+k+2,y+k+2,c); fill(x+k,y+11-k,x+k+2,y+13-k,c); }
+}
+static void row(int i,const art_t *icon,const art_t *text,const art_t *value,bool hot) {
     int w=panel_w, y=FIRST_ROW+i*ROW_HEIGHT;
-    if (hot) fill(0,y,w,y+ROW_HEIGHT,0x2f7bf5);
-    else fill(0,y,w,y+ROW_HEIGHT,0xffffff);
-    uint32_t ink=hot?0xffffff:0x000000;
-    label(18,y+(ROW_HEIGHT-16)/2,text,2,ink);
-    if (value) label(w-text_w(value,2)-18,y+(ROW_HEIGHT-16)/2,value,2,hot?0xffffff:0x8e8e93);
-    else label(w-30,y+(ROW_HEIGHT-16)/2,">",2,hot?0xffffff:0xc7c7cc);
-    if (!hot) fill(18,y+ROW_HEIGHT-1,w,y+ROW_HEIGHT,0xd9d9de);
+    fill(0,y,w,y+ROW_HEIGHT,hot?0x2f7bf5:0xffffff);
+    uint32_t a=hot?0xffffff:0x000000, m=hot?0xffffff:0x5c5c5c, l=hot?0x2f7bf5:0xb0b0b0;
+    int tx=18;
+    if (icon) { art(icon,10,y+(ROW_HEIGHT-icon->h)/2,hot?0xffffff:0x3a3a3c,hot?0xffffff:0x5c5c5c,l); tx=58; }
+    art(text,tx,y+(ROW_HEIGHT-text->h)/2,a,m,l);
+    if (value) art(value,w-value->w-18,y+(ROW_HEIGHT-value->h)/2,hot?0xffffff:0x8e8e93,hot?0xffffff:0xb0b0b0,l);
+    else chevron(w-17,y+ROW_HEIGHT/2-6,hot?0xffffff:0xc7c7cc);
+    if (!hot) fill(tx,y+ROW_HEIGHT-1,w,y+ROW_HEIGHT,0xd9d9de);
 }
 static void picker(const char *message) {
     int w=panel_w;
     arcade_gl_menu();
     fill(0,0,w,panel_h,0xffffff);
     if (settings) {
-        nav_bar("Settings",0);
-        row(0,"Show FPS",show_counter?"On":"Off",false);
-        row(1,"< Back","",false);
+        nav_bar(&t_settings_title,false);
+        row(0,0,&t_showfps,show_counter?&t_on:&t_off,false);
+        row(1,0,&t_back,0,false);
         if (message) label(12,FIRST_ROW+2*ROW_HEIGHT+16,message,1,0xff3b30);
         return;
     }
-    nav_bar("Arcade","Settings");
-    for (int i = 0; i < COUNT; ++i) row(i,systems[i].title,0,i==pressed);
+    nav_bar(&t_arcade,true);
+    for (int i = 0; i < COUNT; ++i) row(i,system_icon[i],system_text[i],0,i==pressed);
 #ifdef VBA_HASH
-    label(14, 332, "Goodboy FPS test", 1, 0x007aff);
+    art(&t_goodboy,16,FIRST_ROW+COUNT*ROW_HEIGHT+20,0x007aff,0x007aff,0xb0b0b0);
     if (message) label(10, 368, message, 1, 0x000000);
 #else
     if (message) label(10, FIRST_ROW + COUNT * ROW_HEIGHT + 16, message, 1, 0x3a3a3c);
 #endif
+    (void)w;
 }
 
 /* The resident calls this even on Home. Keep its hook in the launcher while
