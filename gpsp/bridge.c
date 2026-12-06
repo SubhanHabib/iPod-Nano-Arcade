@@ -49,8 +49,46 @@ int64_t filestream_read(RFILE *f,void *dest,int64_t length) {
     return n;
 }
 int filestream_close(RFILE *f) { (void)f; return 0; }
+/* Dynarec cache sync. Default: firmware SVC 70/7 only. With
+   /Data/Advance/gpsp-cache.txt containing "cp15", also clean the D-cache to
+   the point of unification and invalidate the I-cache and branch predictor
+   by line (Cortex-A5, 32-byte lines), as ARMv7 needs for freshly written
+   code. Those CP15 ops trap in user mode, so jit-progress.txt logs the CPU
+   mode first. */
+extern uint32_t hb_fs_size(const char *);
+extern bool hb_fs_write(const char *, const void *, uint32_t);
+extern uint32_t hb_fs_read_chunked(const char *, void *, uint32_t);
+static bool cache_cp15;
+static unsigned cache_syncs;
 void __clear_cache(void *begin, void *end) {
+    ++cache_syncs;
+    if (cache_cp15) {
+        uintptr_t a = (uintptr_t)begin & ~(uintptr_t)31, e = (uintptr_t)end;
+        for (uintptr_t p = a; p < e; p += 32) __asm__ volatile("mcr p15, 0, %0, c7, c11, 1" : : "r"(p) : "memory");
+        __asm__ volatile("dsb" : : : "memory");
+        for (uintptr_t p = a; p < e; p += 32) __asm__ volatile("mcr p15, 0, %0, c7, c5, 1" : : "r"(p) : "memory");
+        __asm__ volatile("mcr p15, 0, %0, c7, c5, 6\n dsb\n isb" : : "r"(0) : "memory");
+    }
     hb_icache_invalidate((uintptr_t)begin,(uintptr_t)end-(uintptr_t)begin);
+}
+/* Dynarec progress, rewritten before each risky step so a crash leaves the
+   last stage reached: stage, frame, cache syncs, CPU mode (0x10 = user). */
+static void jit_progress(const char *stage) {
+    if (!dynarec_enable) return;
+    char text[160];
+    unsigned n = 0, mode;
+    __asm__ volatile("mrs %0, cpsr" : "=r"(mode));
+    uint32_t v[4] = {gpsp_frames, cache_syncs, mode & 31, cache_cp15};
+    static const char *const names[4] = {" frame=", " syncs=", " cpu_mode=", " cp15="};
+    while (*stage && n < 60) text[n++] = *stage++;
+    for (int i = 0; i < 4; ++i) {
+        for (const char *q = names[i]; *q; ++q) text[n++] = *q;
+        char d[10]; int k = 0; uint32_t x = v[i];
+        do { d[k++] = (char)('0' + x % 10); x /= 10; } while (x);
+        while (k) text[n++] = d[--k];
+    }
+    text[n++] = '\n';
+    hb_fs_write("/Data/Advance/jit-progress.txt", text, n);
 }
 void netpacket_poll_receive(void) {}
 void netpacket_send(uint16_t client,const void *data,size_t length) { (void)client; (void)data; (void)length; }
@@ -65,13 +103,20 @@ const char *core_start(void) {
     const char *err = gpsp_cart_open(&cart_size);
     if (err) return err;
     dynarec_enable = gpsp_testing() ? !gpsp_test_interpreter() : !hb_fs_exists("/Data/Advance/gpsp-interpreter.txt");
+    if (dynarec_enable && hb_fs_size("/Data/Advance/gpsp-cache.txt") >= 4) {
+        char mode[4];
+        cache_cp15 = hb_fs_read_chunked("/Data/Advance/gpsp-cache.txt", mode, 4) == 4 && !memcmp(mode, "cp15", 4);
+    }
+    jit_progress("core_start");
     gba_screen_pixels=screen;
     libretro_supports_bitmasks=true;
     retro_set_input_state(controls);
     init_sound();
     memcpy(bios_rom,open_gba_bios_rom,sizeof(bios_rom));
     memset(gamepak_backup,0xff,sizeof(gamepak_backup));
+    jit_progress("load_gamepak");
     if(load_gamepak(NULL,"nano.gba",FEAT_DISABLE,FEAT_DISABLE,SERIAL_MODE_DISABLED)) return "gpSP cartridge error";
+    jit_progress("reset_gba");
     if (read_failed) return "Cartridge read failed";
     reset_gba();
     return NULL;
@@ -85,8 +130,10 @@ bool core_frame(unsigned pad) {
     update_input();
     rumble_frame_reset();
     clear_gamepak_stickybits();
+    if (dynarec_enable && (gpsp_frames < 4 || gpsp_frames == 60 || gpsp_frames == 600)) jit_progress("before frame");
     if(dynarec_enable) execute_arm_translate(execute_cycles);
     else execute_arm(execute_cycles);
+    if (dynarec_enable && gpsp_frames < 4) jit_progress("after frame");
     static int16_t samples[2*1280];
     unsigned n=sound_read_samples(samples,1280);
     if(n) nano_audio_samples(samples,n,sound_frequency);
