@@ -95,6 +95,44 @@ static void save_timing(uint32_t elapsed_us, uint32_t shown, uint32_t emulated, 
     timing_number((uint32_t)((uint64_t)busy * 100u / elapsed_us)); timing_text("\n");
     hb_fs_write(DISC_DIRECTORY "/timing.txt", timing_log, timing_len);
 }
+/* GL mode fails safe: gl-error.txt says why it fell back to software. A
+   "starting" marker is written before a GL run and cleared after 10 s of
+   play, so a run that took the OS down disables GL on the next launch. */
+extern uint32_t hb_fs_read_chunked(const char *, void *, uint32_t);
+extern uint32_t hb_fs_size(const char *);
+#define GL_ERROR DISC_DIRECTORY "/gl-error.txt"
+static void gl_error(const char *why, uint32_t a, uint32_t b) {
+    const char *fields[] = {why, "\nlargest_bytes=", "\nfree_bytes=", "\n"};
+    write_record(GL_ERROR, fields, (uint32_t[]){0, a, b, 0}, 3);
+}
+static bool gl_requested(void) {
+    if (!nano_video || !nano_video->primitives || !hb_fs_exists(DISC_DIRECTORY "/gl-triangles.txt")) return false;
+    char mark[8] = {0};
+    if (hb_fs_size(GL_ERROR) >= 8 && hb_fs_read_chunked(GL_ERROR, mark, 8) == 8 && !memcmp(mark, "starting", 8)) {
+        gl_error("software: the last GL run stopped before 10 s of play (crash?). Delete gl-error.txt to try GL again.",
+                 hb_os_heap_largest(), hb_os_heap_free());
+        return false;
+    }
+    if (hb_fs_size(GL_ERROR) >= 9) {
+        char head[9] = {0};
+        if (hb_fs_read_chunked(GL_ERROR, head, 9) == 9 && !memcmp(head, "software:", 9)) return false;
+    }
+    return true;
+}
+/* The driver copies each upload into the app heap: a 16-bit 256 x 256 page
+   needs 128 KB plus slack in one block. */
+static bool gl_memory_ok(void) {
+    uint32_t largest = hb_os_heap_largest(), total = hb_os_heap_free();
+    if (largest < 192 * 1024 || total < 384 * 1024) {
+        gl_error("skipped: too little heap for GL textures", largest, total);
+        return false;
+    }
+    gl_error("starting", largest, total);
+    return true;
+}
+static void gl_survived(void) {
+    gl_error("ok: GL ran 10 s", hb_os_heap_largest(), hb_os_heap_free());
+}
 extern uint8_t retail_stack[], retail_stack_top[];
 static unsigned callbacks, drawn, surface_redraws;
 static bool recorded_picture;
@@ -168,6 +206,7 @@ void retail_frame_complete(bool redrawn) {
             window_start = now;
             window_frames = 0;
             if (first) save_fps();
+            if (first && nano_gl_mode) gl_survived();
         }
     }
 }
@@ -182,7 +221,7 @@ const char *core_start(void) {
             return "Invalid PS1 disc index";
         heap_free_at_start = hb_os_heap_free();
         heap_largest_at_start = hb_os_heap_largest();
-        nano_gl_mode = nano_video && nano_video->primitives && hb_fs_exists(DISC_DIRECTORY "/gl-triangles.txt");
+        nano_gl_mode = gl_requested();
         if (HB_APP_AUX_BLOCK) {
             hb_os_free(HB_APP_AUX_BLOCK);
             HB_APP_AUX_BLOCK = NULL;
@@ -196,6 +235,7 @@ const char *core_start(void) {
             return memory_error(largest);
         }
         memset(HB_APP_AUX_BLOCK, 0, console_ram);
+        if (nano_gl_mode) nano_gl_mode = gl_memory_ok();
         memset(retail_stack, 0xa5, (uintptr_t)retail_stack_top - (uintptr_t)retail_stack);
         if (retail_start_on_stack(DISC_DIRECTORY "/Game.bin")) {
             uint8_t *card = retail_card_data();

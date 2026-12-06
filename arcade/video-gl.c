@@ -4,6 +4,7 @@
 #include "hb_sdk.h"
 #include <stddef.h>
 #include <string.h>
+#include "hb_heap.h"
 
 /* The MBX supports power-of-two textures. Small tiles bound upload scratch
    to 32 KiB, allow partial controller updates and handle padded GBA rows. */
@@ -206,6 +207,18 @@ static void timing_open(const char *log_path, const char *core_name) {
     memcpy(timing.text + timing.length, "# ", 2);
     memcpy(timing.text + timing.length + 2, name, n);
     timing.length += n + 2;
+    /* Name the switch files that change speed, e.g. gpSP's interpreter. */
+    static const char *const switches[] = {"gpsp-interpreter.txt", "gl-texture.txt", "gl-finish.txt", "gl-triangles.txt"};
+    for (int i = 0; i < 4; ++i) {
+        char path[96];
+        int k = (int)strlen(switches[i]);
+        if (sibling(log_path, switches[i], path, sizeof(path)) && hb_fs_exists(path)) {
+            timing.text[timing.length++] = ' ';
+            timing.text[timing.length++] = '+';
+            memcpy(timing.text + timing.length, switches[i], k - 4);
+            timing.length += k - 4;
+        }
+    }
     timing.text[timing.length++] = '\n';
     timing.text[timing.length] = 0;
 }
@@ -376,7 +389,7 @@ static GLuint tri_vbo;
 /* Blocks are 32 to 256 texels square; the cache is bounded by bytes, and
    a frame converts at most UPLOADS_PER_FRAME of them (the rest draw
    untextured and catch up on later frames). */
-enum { TEXTURE_CACHE = 384, TEXTURE_BYTES = 4 * 1024 * 1024, UPLOADS_PER_FRAME = 48 };
+enum { TEXTURE_CACHE = 384, TEXTURE_BYTES = 2 * 1024 * 1024, UPLOADS_PER_FRAME = 48 };
 static struct { uint32_t key, version, used, bytes; GLuint name; } tex_cache[TEXTURE_CACHE];
 static uint32_t tex_clock, tex_bytes;
 static unsigned tex_uploads, tex_failures, frame_uploads;
@@ -415,7 +428,20 @@ static bool bind_page(const arcade_gl_batch_t *b) {
     uint32_t started = now_us();
     int size, slot = lru_slot(false);
     const uint32_t *texels = tri_texels(key, b->version, &size);
-    uint32_t bytes = size * size * 4;
+    /* The PS1 leaves ~600 KB of heap (largest block 256 KB) and the driver
+       copies each upload: send 16-bit 5551 unless a 32-bit copy clearly fits,
+       and skip the texture when not even that does. */
+    uint32_t largest = hb_os_heap_largest(), want = size * size;
+    bool wide32 = want * 4 + 256 * 1024 <= largest;
+    if (!wide32 && want * 2 + 64 * 1024 > largest) { ++tex_failures; upload_us += now_us() - started; return false; }
+    if (!wide32) {
+        uint16_t *out = (uint16_t *)texels; /* in place: each write lands at or before its read */
+        for (uint32_t i = 0; i < want; ++i) {
+            uint32_t p = texels[i];
+            out[i] = (uint16_t)((p & 0xf8) << 8 | (p >> 5 & 0x7c0) | (p >> 18 & 0x3e) | (p >> 31));
+        }
+    }
+    uint32_t bytes = want * (wide32 ? 4 : 2);
     evict(slot);
     for (int i; tex_bytes + bytes > TEXTURE_BYTES && (i = lru_slot(true)) >= 0;) evict(i);
     if (!tex_cache[slot].name) glGenTextures(1, &tex_cache[slot].name);
@@ -424,7 +450,7 @@ static bool bind_page(const arcade_gl_batch_t *b) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size, size, 0, GL_RGBA, wide32 ? GL_UNSIGNED_BYTE : GL_UNSIGNED_SHORT_5_5_5_1, texels);
     ++tex_uploads;
     GLenum error = glGetError();
     upload_us += now_us() - started;
