@@ -1,0 +1,9 @@
+build/
+*/build/
+__pycache__/
+*.ppm
+*.zip
+*.elf
+*.hbapp
+*.o
+.DS_Store

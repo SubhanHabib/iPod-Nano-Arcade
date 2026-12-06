@@ -1,0 +1,573 @@
+--- a/src/ai.cpp
++++ b/src/ai.cpp
+@@ -17,12 +17,6 @@
+     along with rokuyon. If not, see <https://www.gnu.org/licenses/>.
+ */
+ 
+-#include <atomic>
+-#include <cstring>
+-#include <queue>
+-#include <thread>
+-#include <vector>
+-
+ #include "ai.h"
+ #include "core.h"
+ #include "log.h"
+@@ -41,13 +35,7 @@
+ };
+ 
+ namespace AI {
+-    uint32_t bufferOut[SAMPLE_COUNT];
+-    std::atomic<bool> ready;
+-
+     Samples samples[2];
+-    std::queue<std::vector<uint32_t>> buffers;
+-    uint32_t offset;
+-
+     uint32_t dramAddr;
+     uint32_t control;
+     uint32_t frequency;
+@@ -58,23 +46,6 @@
+     void processBuffer();
+ }
+ 
+-void AI::fillBuffer(uint32_t *out) {
+-    // Try to wait until a buffer is ready, but don't stall the audio callback too long
+-    std::chrono::steady_clock::time_point waitTime = std::chrono::steady_clock::now();
+-    while (!ready.load()) {
+-        if (std::chrono::steady_clock::now() - waitTime > std::chrono::microseconds(1000000 / 60)) {
+-            // If a buffer isn't ready in time, fill the output with the last played sample
+-            for (int i = 0; i < SAMPLE_COUNT; i++)
+-                out[i] = bufferOut[SAMPLE_COUNT - 1];
+-            return;
+-        }
+-    }
+-
+-    // Output the buffer and mark it as used
+-    memcpy(out, bufferOut, OUTPUT_SIZE);
+-    ready.store(false);
+-}
+-
+ void AI::reset() {
+     // Reset the AI to its initial state
+     dramAddr = 0;
+@@ -83,7 +54,7 @@
+     status = 0;
+ 
+     // Schedule the first audio buffer to output
+-    Core::schedule(createBuffer, (uint64_t)SAMPLE_COUNT * (93750000 * 2) / OUTPUT_RATE);
++
+ }
+ 
+ uint32_t AI::read(uint32_t address) {
+@@ -137,7 +108,7 @@
+ 
+     case 0x4500010: // AI_DAC_RATE
+         // Set the audio frequency based on the NTSC DAC rate
+-        frequency = 48681812 / (value & 0x3FFF);
++        frequency = 48681812 / ((value & 0x3FFF) + 1);
+         return;
+ 
+     default:
+@@ -146,61 +117,9 @@
+     }
+ }
+ 
+-void AI::createBuffer() {
+-    // Wait until the previous buffer has been used
+-    while (Settings::fpsLimiter && Core::running && ready.load())
+-        std::this_thread::yield();
+-
+-    memset(bufferOut, 0, OUTPUT_SIZE);
+-    size_t count = 0;
+-
+-    while (!buffers.empty() && count < OUTPUT_SIZE) {
+-        // Get the current queued buffer and the size of its remaining samples
+-        std::vector<uint32_t> &buffer = buffers.front();
+-        size_t size = (buffer.size() - offset) * sizeof(uint32_t);
+-
+-        if (size <= OUTPUT_SIZE - count) {
+-            // Copy all of the remaining queued samples to the output buffer
+-            memcpy(&bufferOut[count / sizeof(uint32_t)], &buffer[offset], size);
+-            count += size;
+-            offset = 0;
+-            buffers.pop();
+-        }
+-        else {
+-            // Copy as many queued samples that can fit to the output buffer
+-            memcpy(&bufferOut[count / sizeof(uint32_t)], &buffer[offset], OUTPUT_SIZE - count);
+-            offset += (OUTPUT_SIZE - count) / sizeof(uint32_t);
+-            break;
+-        }
+-    }
+-
+-    // Mark the buffer as ready and schedule the next one
+-    ready.store(true);
+-    Core::schedule(createBuffer, (uint64_t)SAMPLE_COUNT * (93750000 * 2) / OUTPUT_RATE);
+-}
+-
+ void AI::submitBuffer() {
+-    LOG_INFO("Submitting %d AI samples from RDRAM 0x%X at frequency %dHz\n",
+-        samples[0].count, samples[0].address, frequency);
+-
+-    if (buffers.size() < MAX_BUFFERS) {
+-        // Create a new audio buffer based on sample count and frequency
+-        size_t count = samples[0].count * OUTPUT_RATE / frequency;
+-        std::vector<uint32_t> buffer(count);
+-
+-        // Copy samples to the buffer, scaled from their original frequency
+-        for (size_t i = 0; i < count; i++) {
+-            uint32_t address = samples[0].address + (i * samples[0].count / count) * 4;
+-            uint32_t value = Memory::read<uint32_t>(0xA0000000 + address);
+-            buffer[i] = (value << 16) | (value >> 16);
+-        }
+-
+-        // Add the buffer to the output queue
+-        buffers.push(buffer);
+-    }
+-
+     // Schedule the logical completion of the AI DMA based on sample count and frequency
+-    Core::schedule(processBuffer, (uint64_t)samples[0].count * (93750000 * 2) / frequency);
++    Core::schedule(processBuffer, (uint64_t)samples[0].count * (93750000 * 2) / (frequency ? frequency : 1));
+ }
+ 
+ void AI::processBuffer() {
+--- a/src/cpu.cpp
++++ b/src/cpu.cpp
+@@ -719,28 +719,24 @@
+     }
+ }
+ 
++
++static uint64_t multiplyHigh(uint64_t a, uint64_t b) {
++    uint64_t x = uint32_t(a), y = uint32_t(b);
++    uint64_t cross = (a >> 32) * y + ((x * y) >> 32);
++    uint64_t upper = (cross >> 32) + (a >> 32) * (b >> 32);
++    return upper + ((uint32_t(cross) + x * (b >> 32)) >> 32);
++}
++
++void CPU::dmultu(uint32_t opcode) {
++    uint64_t a = registersR[(opcode >> 16) & 31], b = registersR[(opcode >> 21) & 31];
++    hi = multiplyHigh(a, b);
++    lo = a * b;
++}
++
+ void CPU::dmult(uint32_t opcode) {
+-    // Multiply two signed 64-bit registers and set the 128-bit result
+-#ifdef _MSC_VER
+-    lo = _mul128((int64_t)registersR[(opcode >> 16) & 0x1F], (int64_t)registersR[(opcode >> 21) & 0x1F], (int64_t *)&hi);
+-#else
+-    __uint128_t value = (__int128_t)(int64_t)registersR[(opcode >> 16) & 0x1F] *
+-        (int64_t)registersR[(opcode >> 21) & 0x1F];
+-    hi = value >> 64;
+-    lo = value;
+-#endif
+-}
+-
+-void CPU::dmultu(uint32_t opcode) {
+-    // Multiply two unsigned 64-bit registers and set the 128-bit result
+-#ifdef _MSC_VER
+-    lo = _umul128(registersR[(opcode >> 16) & 0x1F], registersR[(opcode >> 21) & 0x1F], &hi);
+-#else
+-    __uint128_t value = (__uint128_t)registersR[(opcode >> 16) & 0x1F] *
+-        registersR[(opcode >> 21) & 0x1F];
+-    hi = value >> 64;
+-    lo = value;
+-#endif
++    uint64_t a = registersR[(opcode >> 16) & 31], b = registersR[(opcode >> 21) & 31];
++    hi = multiplyHigh(a, b) - ((int64_t)a < 0 ? b : 0) - ((int64_t)b < 0 ? a : 0);
++    lo = a * b;
+ }
+ 
+ void CPU::ddiv(uint32_t opcode) {
+--- a/src/memory.cpp
++++ b/src/memory.cpp
+@@ -21,6 +21,7 @@
+ #include <cstring>
+ 
+ #include "memory.h"
++#include "port.h"
+ #include "ai.h"
+ #include "core.h"
+ #include "cpu_cp0.h"
+@@ -51,7 +52,7 @@
+ };
+ 
+ namespace Memory {
+-    uint8_t rdram[0x800000]; // 8MB RDRAM
++
+     uint8_t rspMem[0x2000]; // 4KB RSP DMEM + 4KB RSP IMEM
+     TLBEntry entries[32];
+     uint32_t ramSize;
+@@ -67,7 +68,7 @@
+ 
+ void Memory::reset() {
+     // Reset memory to its initial state
+-    memset(rdram, 0, sizeof(rdram));
++
+     memset(rspMem, 0, sizeof(rspMem));
+     memset(writeBuf, 0, sizeof(writeBuf));
+     ramSize = Settings::expansionPak ? 0x800000 : 0x400000;
+@@ -139,7 +140,13 @@
+     if (pAddr < ramSize) {
+         // Get a pointer to data in RDRAM
+         // TODO: figure out RDRAM registers and how they affect mapping
+-        data = &rdram[pAddr];
++        if ((pAddr & 0xffffu) > 65536u - sizeof(T)) {
++            T value = 0;
++            for (unsigned i = 0; i < sizeof(T); ++i)
++                value = (value << 8) | read<uint8_t>(0x80000000u + pAddr + i);
++            return value;
++        }
++        data = nano_ram(pAddr, sizeof(T), false);
+     }
+     else if (pAddr >= 0x4000000 && pAddr < 0x4040000) {
+         // Read a value from RSP DMEM/IMEM, with wraparound
+@@ -159,9 +166,15 @@
+         else
+             return status >> ((~(address + sizeof(T) - 1) & 0x7) * 8);
+     }
+-    else if (pAddr >= 0x10000000 && pAddr < 0x10000000 + std::min(Core::romSize, 0xFC00000U)) {
++    else if (pAddr >= 0x10000000 && pAddr < 0x10000000 + std::min<uint32_t>(Core::romSize, 0xFC00000U)) {
+         // Get a pointer to data in cart ROM
+-        data = &Core::rom[pAddr - 0x10000000];
++        if ((pAddr & 0x7fffu) > 32768u - sizeof(T)) {
++            T value = 0;
++            for (unsigned i = 0; i < sizeof(T); ++i)
++                value = (value << 8) | read<uint8_t>(0x80000000u + pAddr + i);
++            return value;
++        }
++        data = nano_rom(pAddr - 0x10000000, sizeof(T));
+     }
+     else if (pAddr >= 0x1FC00000 && pAddr < 0x1FC00800) {
+         // Get a pointer to data in PIF ROM/RAM
+@@ -262,7 +275,13 @@
+     if (pAddr < ramSize) {
+         // Get a pointer to data in RDRAM
+         // TODO: figure out RDRAM registers and how they affect mapping
+-        data = &rdram[pAddr];
++        if ((pAddr & 0xffffu) > 65536u - sizeof(T)) {
++            for (unsigned i = 0; i < sizeof(T); ++i)
++                write<uint8_t>(0x80000000u + pAddr + i, value >> ((sizeof(T)-1-i)*8));
++            return;
++        }
++        data = nano_ram(pAddr, sizeof(T), value != 0);
++        if (data == nano_zero) return;
+     }
+     else if (pAddr >= 0x4000000 && pAddr < 0x4040000) {
+         // Write a value to RSP DMEM/IMEM, with wraparound
+--- a/src/pif.cpp
++++ b/src/pif.cpp
+@@ -20,6 +20,7 @@
+ #include <cstring>
+ 
+ #include "pif.h"
++#include "port.h"
+ #include "core.h"
+ #include "cpu.h"
+ #include "log.h"
+@@ -81,7 +82,7 @@
+ 
+     // Set the CIC seed based on which bootcode is detected
+     // This value is used during boot to calculate a checksum
+-    switch (uint32_t value = crc32(&Core::rom[0x40], 0x1000 - 0x40)) {
++    switch (uint32_t value = crc32(nano_rom(0x40, 0xFC0), 0x1000 - 0x40)) {
+     case 0x6170A4A1: // 6101
+         LOG_INFO("Detected CIC chip 6101\n");
+         Memory::write<uint8_t>(0xBFC007E6, 0x3F);
+@@ -112,12 +113,7 @@
+         break;
+     }
+ 
+-    if (FILE *pifFile = fopen("pif_rom.bin", "rb")) {
+-        // Load the PIF ROM into memory if it exists
+-        fread(memory, sizeof(uint8_t), 0x7C0, pifFile);
+-        fclose(pifFile);
+-    }
+-    else {
++    {
+         // Set CPU registers as if the PIF ROM was executed
+         // Values from https://github.com/mikeryan/n64dev/blob/master/src/boot/pif.S
+         *CPU::registersW[1] = 0x0000000000000000;
+@@ -154,7 +150,7 @@
+ 
+         // Copy the IPL3 from ROM to DMEM and jump to the start address
+         for (uint32_t i = 0; i < 0x1000; i++)
+-            Memory::write(0xA4000000 + i, Core::rom[i]);
++            Memory::write(0xA4000000 + i, *nano_rom(i, 1));
+         CPU::programCounter = 0xA4000040 - 4;
+     }
+ 
+--- a/src/rdp.cpp
++++ b/src/rdp.cpp
+@@ -19,9 +19,9 @@
+ 
+ #include <algorithm>
+ #include <cstring>
+-#include <mutex>
+-#include <thread>
+-#include <vector>
++
++
++
+ 
+ #include "rdp.h"
+ #include "log.h"
+@@ -62,10 +62,6 @@
+     extern void (*commands[])();
+     extern uint8_t paramCounts[];
+ 
+-    std::thread *thread;
+-    std::mutex mutex;
+-    bool running;
+-
+     uint8_t tmem[0x1000]; // 4KB TMEM
+     uint32_t startAddr;
+     uint32_t endAddr;
+@@ -74,7 +70,7 @@
+     uint32_t addrBase;
+     uint32_t addrMask;
+     uint8_t paramCount;
+-    std::vector<uint64_t> opcode;
++    uint64_t opcode[32];
+ 
+     CycleType cycleType;
+     bool persCorrect;
+@@ -202,7 +198,7 @@
+     addrBase = 0xA0000000;
+     addrMask = 0xFFFFFF;
+     paramCount = 0;
+-    opcode.clear();
++
+     cycleType = ONE_CYCLE;
+     persCorrect = false;
+     texFilter = false;
+@@ -642,71 +638,18 @@
+     }
+ }
+ 
+-void RDP::finishThread() {
+-    // Stop the thread if it was running
+-    if (running) {
+-        running = false;
+-        thread->join();
+-        delete thread;
+-    }
+-}
+-
+-void RDP::runThreaded() {
+-    while (true) {
+-        // Parse the next command if one is queued
+-        mutex.lock();
+-        uint8_t op = opcode.empty() ? 0 : ((opcode[0] >> 56) & 0x3F);
+-        uint8_t count = paramCounts[op];
+-
+-        if (opcode.size() >= count) {
+-            // Execute a command once all of its parameters have been queued
+-            mutex.unlock();
++void RDP::finishThread() {}
++
++void RDP::runCommands() {
++    while (startAddr < endAddr) {
++        opcode[paramCount++] = Memory::read<uint64_t>(addrBase + (startAddr & addrMask));
++        startAddr += 8;
++        uint8_t op = (opcode[0] >> 56) & 63;
++        if (paramCount >= paramCounts[op]) {
+             (*commands[op])();
+-            mutex.lock();
+-            opcode.erase(opcode.begin(), opcode.begin() + count);
+-            mutex.unlock();
+-        }
+-        else {
+-            // If requested, stop running when the queue is empty
+-            mutex.unlock();
+-            if (!running) return;
+-            std::this_thread::yield();
+-        }
+-    }
+-}
+-
+-void RDP::runCommands() {
+-    // Start the thread if enabled and not running
+-    if (Settings::threadedRdp && !running) {
+-        running = true;
+-        thread = new std::thread(runThreaded);
+-    }
+-
+-    // Process RDP commands until the end address is reached
+-    mutex.lock();
+-    while (startAddr < endAddr) {
+-        // Add a parameter to the buffer
+-        opcode.push_back(Memory::read<uint64_t>(addrBase + (startAddr & addrMask)));
+-        paramCount++;
+-
+-        // Execute a command once all of its parameters have been received
+-        // When threaded, only run sync commands here; the rest will run on the thread
+-        uint8_t op = (opcode[opcode.size() - paramCount] >> 56) & 0x3F;
+-        if (paramCount >= paramCounts[op]) {
+             paramCount = 0;
+-            if (!running || op == 0x29) { // Sync Full
+-                mutex.unlock();
+-                finishThread();
+-                mutex.lock();
+-                (*commands[op])();
+-                opcode.clear();
+-            }
+-        }
+-
+-        // Move to the next parameter
+-        startAddr += 8;
+-    }
+-    mutex.unlock();
++        }
++    }
+ }
+ 
+ template <bool shade, bool texture, bool depth> void RDP::triangle() {
+@@ -800,10 +743,10 @@
+                 (!depth || !zCompare || testDepth(x, y, za >> 16))) {
+                 // Update the shade color for the current pixel
+                 if (shade) {
+-                    uint8_t r = std::max(0x00, std::min(0xFF, ra >> 16));
+-                    uint8_t g = std::max(0x00, std::min(0xFF, ga >> 16));
+-                    uint8_t b = std::max(0x00, std::min(0xFF, ba >> 16));
+-                    uint8_t a = std::max(0x00, std::min(0xFF, aa >> 16));
++                    uint8_t r = std::max(0x00, std::min<int>(0xFF, ra >> 16));
++                    uint8_t g = std::max(0x00, std::min<int>(0xFF, ga >> 16));
++                    uint8_t b = std::max(0x00, std::min<int>(0xFF, ba >> 16));
++                    uint8_t a = std::max(0x00, std::min<int>(0xFF, aa >> 16));
+                     shadeColor = (r << 24) | (g << 16) | (b << 8) | a;
+                     shadeAlpha = colorToAlpha(shadeColor);
+                 }
+--- a/src/vi.cpp
++++ b/src/vi.cpp
+@@ -17,12 +17,7 @@
+     along with rokuyon. If not, see <https://www.gnu.org/licenses/>.
+ */
+ 
+-#include <atomic>
+-#include <cstddef>
+-#include <cstring>
+-#include <queue>
+-#include <mutex>
+-
++#include "port.h"
+ #include "vi.h"
+ #include "core.h"
+ #include "log.h"
+@@ -31,10 +26,6 @@
+ #include "rdp.h"
+ 
+ namespace VI {
+-    std::queue<_Framebuffer*> framebuffers;
+-    std::atomic<bool> ready;
+-    std::mutex mutex;
+-
+     uint32_t control;
+     uint32_t origin;
+     uint32_t width;
+@@ -44,20 +35,6 @@
+     uint32_t yScale;
+ 
+     void drawFrame();
+-}
+-
+-_Framebuffer *VI::getFramebuffer() {
+-    // Wait until a new frame is ready
+-    if (!ready.load())
+-        return nullptr;
+-
+-    // Get the next frame in the queue
+-    mutex.lock();
+-    _Framebuffer *fb = framebuffers.front();
+-    framebuffers.pop();
+-    ready.store(!framebuffers.empty());
+-    mutex.unlock();
+-    return fb;
+ }
+ 
+ void VI::reset() {
+@@ -77,6 +54,7 @@
+ uint32_t VI::read(uint32_t address) {
+     // Read from an I/O register if one exists at the given address
+     switch (address) {
++    case 0x4400010: return ((Core::globalCycles % 3125000u) / 5953u) & ~1u;
+     default:
+         LOG_WARN("Unknown VI register read: 0x%X\n", address);
+         return 0;
+@@ -142,73 +120,12 @@
+ }
+ 
+ void VI::drawFrame() {
+-    // Ensure the RDP thread has finished drawing
+-    RDP::finishThread();
+-
+-    // Allow up to 2 framebuffers to be queued, to preserve frame pacing if emulation runs ahead
+-    if (framebuffers.size() < 2) {
+-        // Create a new framebuffer
+-        _Framebuffer *fb = new _Framebuffer();
+-        fb->width = ((xScale ? xScale : 0x200) * hVideo) >> 10;
+-        fb->height = ((yScale ? yScale : 0x200) * vVideo) >> 10;
+-        fb->data = new uint32_t[fb->width * fb->height];
+-
+-        // Clear the screen if there's nothing to display
+-        if (fb->width == 0 || fb->height == 0) {
+-            fb->width = 8;
+-            fb->height = 8;
+-            delete[] fb->data;
+-            fb->data = new uint32_t[fb->width * fb->height];
+-            goto clear;
+-        }
+-
+-        // Read the framebuffer from N64 memory
+-        switch (control & 0x3) { // Type
+-        case 0x3: // 32-bit
+-            // Translate pixels from RGB_8888 to ARGB8888
+-            for (uint32_t y = 0; y < fb->height; y++) {
+-                for (uint32_t x = 0; x < fb->width; x++) {
+-                    uint32_t color = Memory::read<uint32_t>(origin + ((y * width + x) << 2));
+-                    uint8_t r = (color >> 24) & 0xFF;
+-                    uint8_t g = (color >> 16) & 0xFF;
+-                    uint8_t b = (color >>  8) & 0xFF;
+-                    fb->data[y * fb->width + x] = (0xFF << 24) | (b << 16) | (g << 8) | r;
+-                }
+-            }
+-            break;
+-
+-        case 0x2: // 16-bit
+-            // Translate pixels from RGB_5551 to ARGB8888
+-            for (uint32_t y = 0; y < fb->height; y++) {
+-                for (uint32_t x = 0; x < fb->width; x++) {
+-                    uint16_t color = Memory::read<uint16_t>(origin + ((y * width + x) << 1));
+-                    uint8_t r = ((color >> 11) & 0x1F) * 255 / 31;
+-                    uint8_t g = ((color >>  6) & 0x1F) * 255 / 31;
+-                    uint8_t b = ((color >>  1) & 0x1F) * 255 / 31;
+-                    fb->data[y * fb->width + x] = (0xFF << 24) | (b << 16) | (g << 8) | r;
+-                }
+-            }
+-            break;
+-
+-        default:
+-        clear:
+-            // Don't show anything
+-            memset(fb->data, 0, fb->width * fb->height * sizeof(uint32_t));
+-            break;
+-        }
+-
+-        // Add the frame to the queue
+-        mutex.lock();
+-        framebuffers.push(fb);
+-        ready.store(true);
+-        mutex.unlock();
+-    }
+-
++    nano_scanout(control, origin, width, ((xScale ? xScale : 0x200) * hVideo) >> 10, ((yScale ? yScale : 0x200) * vVideo) >> 10);
+     // Finish the frame and request a VI interrupt
+     // TODO: request interrupt at the proper time
+     MI::setInterrupt(3);
+ 
+     // Schedule the next frame to be drawn
+     Core::schedule(drawFrame, (93750000 / 60) * 2);
+-    Core::countFrame();
++
+ }

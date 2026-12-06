@@ -1,0 +1,332 @@
+#include "video-gl.h"
+#include "gl.h"
+#include "../fps-hud.h"
+#include "hb_sdk.h"
+#include <stddef.h>
+#include <string.h>
+
+/* The MBX supports power-of-two textures. Small tiles bound upload scratch
+   to 32 KiB, allow partial controller updates and handle padded GBA rows. */
+enum {
+    ROWS = 64,
+    UI_WIDTH = 128,
+    GAME_WIDTH = 256,
+    PANEL_W = 240,
+    PANEL_H = 432,
+    UI_COLS = 2,
+    UI_ROWS = 7,
+    GAME_COLS = 3,
+    GAME_ROWS = 4,
+    GAME_SLOTS = GAME_ROWS * GAME_COLS,
+    SLOTS = GAME_SLOTS + UI_COLS * UI_ROWS
+};
+static uint8_t plane[(PANEL_W * PANEL_H + 1) / 2];
+static uint32_t palette[16];
+static unsigned colors;
+static bool ui_dirty[UI_ROWS * UI_COLS], ui_visible[UI_ROWS * UI_COLS];
+static GLuint ui_textures[UI_ROWS * UI_COLS], game_textures[GAME_ROWS * GAME_COLS], vbo;
+static union {
+    uint8_t rgba[UI_WIDTH * ROWS][4];
+    uint32_t pixel[UI_WIDTH * ROWS];
+    uint16_t rgb[GAME_WIDTH * ROWS];
+} scratch;
+static int panel_w, panel_h, game_w, game_h, left, width_out, height_out;
+static bool landscape, initialized, geometry_dirty;
+static GLuint native_texture;
+static int native_stride;
+static bool use_native, try_native, rgba_tiles;
+static const char *graphics_log;
+static const char *last_upload_mode;
+
+static bool show_fps, have_signature;
+static uint32_t signature;
+static fps_meter_t fps;
+void arcade_gl_show_fps(bool enabled) { show_fps=enabled; }
+static void fps_dot(int x,int y,uint32_t color);
+static void count_picture(const uint16_t *p,int w,int h,int stride) {
+    uint32_t hash=2166136261u;
+    for(int y=0;y<h;++y,p+=stride) {
+        for(int x=0;x<w;++x) hash=(hash^p[x])*16777619u;
+    }
+    if (have_signature && hash!=signature) ++fps.changes;
+    have_signature=true;signature=hash;
+}
+/* The Nano stores RGBA bytes in little-endian order. The high and low
+   source bytes contribute disjoint color bits, including the replicated bits. */
+static uint32_t rgba_high[256], rgba_low[256];
+static uint32_t rgba565(unsigned p) {
+    unsigned r = p >> 11, g = (p >> 5) & 63, b = p & 31;
+    return 0xff000000u | ((b << 3 | b >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (r << 3 | r >> 2);
+}
+
+void arcade_gl_select(const char *log_path, bool use_rgba_tiles) {
+    rgba_tiles = use_rgba_tiles;
+    if (rgba_tiles && !rgba_high[0]) {
+        for (unsigned i=0; i<256; ++i) {
+            rgba_high[i] = rgba565(i << 8);
+            rgba_low[i] = rgba565(i);
+        }
+    }
+    graphics_log = log_path;
+    last_upload_mode = NULL;
+}
+
+static void record_upload(const char *mode) {
+    if (graphics_log && last_upload_mode != mode) {
+        hb_fs_write(graphics_log, mode, strlen(mode));
+        last_upload_mode = mode;
+    }
+}
+
+static void clear(uint32_t color) {
+    palette[0] = color;
+    colors = 1;
+    memset(plane, 0, sizeof(plane));
+    memset(ui_dirty, 1, sizeof(ui_dirty));
+}
+
+static void dot(int x, int y, uint32_t color) {
+    if ((unsigned)x >= (unsigned)panel_w || (unsigned)y >= (unsigned)panel_h)
+        return;
+    unsigned i = 0;
+    while (i < colors && palette[i] != color)
+        ++i;
+    if (i == colors) {
+        if (colors == 16)
+            return; /* Each system uses at most 12 simultaneous UI colors. */
+        palette[colors++] = color;
+    }
+    unsigned pos = y * PANEL_W + x, shift = (pos & 1) * 4;
+    uint8_t *p = plane + (pos >> 1);
+    if (((*p >> shift) & 15) != i) {
+        *p = (uint8_t)((*p & ~(15u << shift)) | i << shift);
+        ui_dirty[(y / ROWS) * UI_COLS + x / UI_WIDTH] = true;
+    }
+}
+
+static void bind_texture(GLuint *id) {
+    if (*id) {
+        glBindTexture(GL_TEXTURE_2D, *id);
+        return;
+    }
+    glGenTextures(1, id);
+    glBindTexture(GL_TEXTURE_2D, *id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+static int extent(int remaining, int limit) { return remaining < limit ? remaining : limit; }
+static int texture_width(int used) {
+    int n = 1;
+    while (n < used)
+        n *= 2;
+    return n;
+}
+
+static void game(const uint16_t *pixels, int w, int h, int stride, int x, int dw, int dh, bool wide) {
+    if (!pixels || w <= 0 || h <= 0 || w > 320 || h > 240 || stride < w)
+        return;
+    if (show_fps) count_picture(pixels,w,h,stride);
+    if (game_w != w || game_h != h || native_stride != stride) {
+        geometry_dirty = true;
+        try_native = !rgba_tiles;
+        native_stride = stride;
+    }
+    geometry_dirty |=
+        game_w != w || game_h != h || left != x || width_out != dw || height_out != dh || landscape != wide;
+    game_w = w;
+    game_h = h;
+    left = x;
+    width_out = dw;
+    height_out = dh;
+    landscape = wide;
+    /* A full native-size upload skips copying scanlines. Some ES 1.1 drivers
+       require power-of-two dimensions, so select strips if the driver refuses. */
+    if (try_native) {
+        bind_texture(&native_texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, stride, h, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, pixels);
+        if (glGetError() == GL_NO_ERROR) {
+            geometry_dirty |= !use_native;
+            use_native = true;
+            record_upload("OpenGL ES 1.1: native game texture\n");
+            return;
+        }
+        try_native = false;
+        use_native = false;
+        geometry_dirty = true;
+        glDeleteTextures(1, &native_texture);
+        native_texture = 0;
+    }
+    int tile_width = rgba_tiles ? UI_WIDTH : GAME_WIDTH;
+    for (int ty = 0; ty < h; ty += ROWS)
+        for (int tx = 0; tx < w; tx += tile_width) {
+            int tw = extent(w - tx, tile_width), th = extent(h - ty, ROWS), pitch = texture_width(tw);
+            bind_texture(&game_textures[(ty / ROWS) * GAME_COLS + tx / tile_width]);
+            if (rgba_tiles) {
+                /* Use the same power-of-two, byte-per-component upload as the
+                   controller. Fill every texel, including the partial last tile. */
+                for (int row = 0; row < th; ++row) {
+                    const uint16_t *src = pixels + (ty + row) * stride + tx;
+                    uint32_t *dst = scratch.pixel + row * pitch;
+                    for (int col = 0; col < tw; ++col) {
+                        unsigned p = src[col];
+                        dst[col] = rgba_high[p >> 8] | rgba_low[p & 255];
+                    }
+                    for (int col = tw; col < pitch; ++col) dst[col] = dst[tw - 1];
+                }
+                for (int row = th; row < ROWS; ++row)
+                    memcpy(scratch.pixel + row * pitch, scratch.pixel + (th - 1) * pitch,
+                           pitch * sizeof(uint32_t));
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pitch, ROWS, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                             scratch.rgba);
+            } else {
+                for (int row = 0; row < th; ++row)
+                    memcpy(scratch.rgb + row * pitch, pixels + (ty + row) * stride + tx, tw * sizeof(uint16_t));
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, pitch, ROWS, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5,
+                             scratch.rgb);
+            }
+        }
+    record_upload(glGetError() == GL_NO_ERROR ? (rgba_tiles ? "OpenGL ES 1.1: RGBA tiles\n"
+                                                          : "OpenGL ES 1.1: power-of-two game textures\n")
+                                              : "Game texture upload failed\n");
+}
+const arcade_video_t arcade_gl = {clear, dot, game};
+void arcade_gl_menu(void) {
+    fps=(fps_meter_t){0}; have_signature=false;
+    game_w = 0;
+    use_native = false;
+    /* The picker runs inside the view callback, where driver objects are valid. */
+    if (native_texture) {
+        glDeleteTextures(1, &native_texture);
+        native_texture = 0;
+    }
+    glDeleteTextures(GAME_SLOTS, game_textures);
+    memset(game_textures, 0, sizeof(game_textures));
+    geometry_dirty = true;
+    clear(0);
+}
+
+void arcade_gl_frame(int width, int height) {
+    geometry_dirty |= panel_w != width || panel_h != height;
+    panel_w = width;
+    panel_h = height;
+    if (!initialized) {
+        glGenBuffers(1, &vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, SLOTS * 16 * sizeof(GLfloat), NULL, GL_DYNAMIC_DRAW);
+        clear(0xff000000);
+        initialized = true;
+    }
+    glViewport(0, 0, width, height);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrthof(0, width, height, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glMatrixMode(GL_TEXTURE);
+    glLoadIdentity();
+    glDisable(GL_LIGHTING);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glDisableClientState(GL_NORMAL_ARRAY);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glVertexPointer(2, GL_FLOAT, 4 * sizeof(GLfloat), 0);
+    glTexCoordPointer(2, GL_FLOAT, 4 * sizeof(GLfloat), (const void *)(2 * sizeof(GLfloat)));
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+}
+
+static void geometry(int slot, float x, float y, float right, float bottom, int tw, int th, int pitch,
+                     int texture_height, bool rotate) {
+    float u = tw / (float)pitch, v = th / (float)texture_height;
+    GLfloat verts[4][4] = {{x, y, 0, 0}, {right, y, u, 0}, {x, bottom, 0, v}, {right, bottom, u, v}};
+    if (rotate)
+        for (int i = 0; i < 4; ++i) {
+            float old_x = verts[i][0];
+            verts[i][0] = panel_w - verts[i][1];
+            verts[i][1] = old_x;
+        }
+    glBufferSubData(GL_ARRAY_BUFFER, slot * sizeof(verts), sizeof(verts), verts);
+}
+static void draw(int slot, GLuint texture) {
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glDrawArrays(GL_TRIANGLE_STRIP, slot * 4, 4);
+}
+
+static void update_ui(int tx, int ty, int tw, int th, int tile) {
+    ui_visible[tile] = false;
+    for (int y = 0; y < th; ++y)
+        for (int x = 0; x < tw; ++x) {
+            unsigned pos = (ty + y) * PANEL_W + tx + x;
+            uint32_t c = palette[(plane[pos >> 1] >> ((pos & 1) * 4)) & 15];
+            uint8_t *p = scratch.rgba[y * UI_WIDTH + x];
+            p[0] = c >> 16;
+            p[1] = c >> 8;
+            p[2] = c;
+            p[3] = c >> 24;
+            ui_visible[tile] |= p[3] != 0;
+        }
+    if (ui_visible[tile]) {
+        bind_texture(&ui_textures[tile]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, UI_WIDTH, ROWS, 0, GL_RGBA, GL_UNSIGNED_BYTE, scratch.rgba);
+    } else if (ui_textures[tile]) {
+        glDeleteTextures(1, &ui_textures[tile]);
+        ui_textures[tile] = 0;
+    }
+    ui_dirty[tile] = false;
+}
+
+static void fps_dot(int x,int y,uint32_t color) {
+    if (landscape) dot(panel_w-1-y,x,color); else dot(x,y,color);
+}
+void arcade_gl_present(void) {
+    if (show_fps && game_w) {
+        fps_tick(&fps,hb_time_uptime_us());
+        fps_number(fps.value,42,5,fps_dot);
+    }
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_BLEND);
+    if (game_w && use_native) {
+        if (geometry_dirty)
+            geometry(0, left, 0, left + width_out, height_out, game_w, game_h, native_stride, game_h,
+                     landscape);
+        draw(0, native_texture);
+    }
+    int tile_width = rgba_tiles ? UI_WIDTH : GAME_WIDTH;
+    for (int y = 0; !use_native && game_w && y < game_h; y += ROWS)
+        for (int x = 0; x < game_w; x += tile_width) {
+            int tw = extent(game_w - x, tile_width), th = extent(game_h - y, ROWS),
+                slot = (y / ROWS) * GAME_COLS + x / tile_width;
+            if (geometry_dirty) {
+                float sx = width_out / (float)game_w, sy = height_out / (float)game_h;
+                geometry(slot, left + x * sx, y * sy, left + (x + tw) * sx, (y + th) * sy, tw, th,
+                         texture_width(tw), ROWS, landscape);
+            }
+            draw(slot, game_textures[slot]);
+        }
+    arcade_gl_controls();
+}
+
+void arcade_gl_controls(void) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    for (int y = 0; y < panel_h; y += ROWS)
+        for (int x = 0; x < panel_w; x += UI_WIDTH) {
+            int tw = extent(panel_w - x, UI_WIDTH), th = extent(panel_h - y, ROWS),
+                tile = (y / ROWS) * UI_COLS + x / UI_WIDTH;
+            if (geometry_dirty)
+                geometry(GAME_SLOTS + tile, x, y, x + tw, y + th, tw, th, UI_WIDTH, ROWS, false);
+            if (ui_dirty[tile])
+                update_ui(x, y, tw, th, tile);
+            if (ui_visible[tile])
+                draw(GAME_SLOTS + tile, ui_textures[tile]);
+        }
+    geometry_dirty = false;
+}

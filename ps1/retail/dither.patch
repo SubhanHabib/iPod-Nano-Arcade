@@ -1,0 +1,47 @@
+--- soft.c
++++ soft-nano.c
+@@ -116,25 +116,25 @@
+     4, 3, 5, 2
+ };
+ 
+-static inline void Dither16(unsigned short * pdest,uint32_t r,uint32_t g,uint32_t b,unsigned short sM)
+-{
+- unsigned char coeff;
+- int x,y;
+-                 
+- x=pdest-psxVuw;
+- y=x>>10;
+- x-=(y<<10);
+-
+- coeff = 7-dithertable[(y&3)*4+(x&3)];
+-
+- r=(r+coeff)>>3; g=(g+coeff)>>3; b=(b+coeff)>>3;
+-
+- /* Clamped 8-bit inputs can round only as high as 32. */
+- r-=r>>5; g-=g>>5; b-=b>>5;
+-
+- PUTLE16(pdest, ((unsigned short)b<<10) |
+-        ((unsigned short)g<<5) |
+-        (unsigned short)r | sM);
++/* Convert a clamped channel plus the 0..7 dither offset to 5 bits. */
++#define EIGHT(x) x,x,x,x,x,x,x,x
++static const unsigned char nano_dither[263] = {
++    EIGHT(0), EIGHT(1), EIGHT(2), EIGHT(3), EIGHT(4), EIGHT(5), EIGHT(6), EIGHT(7),
++    EIGHT(8), EIGHT(9), EIGHT(10), EIGHT(11), EIGHT(12), EIGHT(13), EIGHT(14), EIGHT(15),
++    EIGHT(16), EIGHT(17), EIGHT(18), EIGHT(19), EIGHT(20), EIGHT(21), EIGHT(22), EIGHT(23),
++    EIGHT(24), EIGHT(25), EIGHT(26), EIGHT(27), EIGHT(28), EIGHT(29), EIGHT(30), EIGHT(31),
++    31,31,31,31,31,31,31
++};
++#undef EIGHT
++
++static inline void Dither16(unsigned short *pdest, uint32_t r, uint32_t g,
++                            uint32_t b, unsigned short mask)
++{
++    unsigned offset = (unsigned)(pdest - psxVuw);
++    unsigned coeff = 7 - dithertable[((offset >> 8) & 12) | (offset & 3)];
++    PUTLE16(pdest, mask | nano_dither[(uint8_t)r + coeff] |
++                   (nano_dither[(uint8_t)g + coeff] << 5) |
++                   (nano_dither[(uint8_t)b + coeff] << 10));
+ }
+ 
+ /////////////////////////////////////////////////////////////////

@@ -1,0 +1,140 @@
+--- psxinterpreter.c
++++ psxinterpreter-nano.c
+@@ -73,8 +73,11 @@
+ {
+ #ifdef HANDLE_LOAD_DELAY
+ 	int sel = regs->dloadSel;
+-	regs->GPR.r[regs->dloadReg[sel]] = regs->dloadVal[sel];
+-	regs->dloadVal[sel] = regs->dloadReg[sel] = 0;
++	unsigned dst = regs->dloadReg[sel];
++	if (dst) {
++		regs->GPR.r[dst] = regs->dloadVal[sel];
++		regs->dloadVal[sel] = regs->dloadReg[sel] = 0;
++	}
+ 	regs->dloadSel ^= 1;
+ 	assert(regs->GPR.r[0] == 0);
+ #endif
+@@ -402,6 +405,9 @@
+ 	SysPrintf("Evil chained DS branches @ %08x %08x %08x\n", regs->pc, tar1, tar2);
+ }
+ 
++#ifdef NANO_PAL_PAGES
++static int nano_prepared_slot(psxRegisters *regs, u32 pc, u32 code);
++#endif
+ static void doBranch(psxRegisters *regs, u32 tar, enum R3000Abdt taken) {
+ 	u32 code, pc, pc_final;
+ 
+@@ -411,7 +417,10 @@
+ 	// fetch the delay slot
+ 	pc = regs->pc;
+ 	regs->pc = pc + 4;
+-	regs->code = code = regs->ptrs.intFetch(regs, regs->ptrs.memRLUT, pc);
++	if (regs->ptrs.intFetch == fetchNoCache)
++		regs->code = code = fetchNoCache(regs, regs->ptrs.memRLUT, pc);
++	else
++		regs->code = code = regs->ptrs.intFetch(regs, regs->ptrs.memRLUT, pc);
+ 
+ 	addCycle(regs);
+ 
+@@ -427,7 +436,11 @@
+ 	}
+ 
+ 	dloadStep(regs);
+-	psxBSC[code >> 26](regs, code);
++	if (code
++#ifdef NANO_PAL_PAGES
++        && !nano_prepared_slot(regs, pc, code)
++#endif
++    ) psxBSC[code >> 26](regs, code);
+ 
+ 	if (likely(regs->branching != R3000A_BRANCH_NONE_OR_EXCEPTION))
+ 		regs->pc = pc_final;
+@@ -1173,7 +1186,7 @@
+ 
+ 	regs->pc += 4;
+ 	regs->code = fetch(regs, memRLUT, pc);
+-	psxBSC[regs->code >> 26](regs, regs->code);
++	if (regs->code) psxBSC[regs->code >> 26](regs, regs->code);
+ }
+ 
+ static inline void execIbp(
+@@ -1193,13 +1206,55 @@
+ 	psxBSC[regs->code >> 26](regs, regs->code);
+ }
+ 
+-static void intExecute(psxRegisters *regs) {
+-	u32 (INT_ATTR *fetch)(struct psxRegisters *r, const uintptr_t *luts, u32 pc) =
+-		regs->ptrs.intFetch;
+-	const uintptr_t *memRLUT = regs->ptrs.memRLUT;
++#include "nano-poll-loop.h"
++#include "../native/dispatch.h"
++static inline __attribute__((always_inline)) void nano_execute_ram(
++        psxRegisters *regs, const uintptr_t *memRLUT, const struct nano_block *table) {
++    unsigned remaining = 1024;
++    if (regs->pc != nano_wait.pc)
++        nano_identify_loop(regs);
++    while (!regs->stop && remaining) {
++        if (regs->pc == nano_wait.pc && nano_wait.body[0]) {
++            unsigned done = nano_poll_iterations(regs, remaining);
++            if (done) {
++                remaining -= done;
++                continue;
++            }
++        }
++#ifdef NANO_PAL_PAGES
++        if (nano_pages_active && !Config.PreciseExceptions) {
++            unsigned done = nano_run_page(regs, remaining);
++            if (done) { remaining -= done; continue; }
++            ++nano_pages_fallback;
++        }
++#endif
++        if (table) {
++            unsigned done = nano_try_block(table, regs, remaining);
++            if (done) {
++                remaining -= done;
++                continue;
++            }
++        }
++        execI_(fetchNoCache, memRLUT, regs);
++        --remaining;
++    }
++}
+ 
+-	while (!regs->stop)
+-		execI_(fetch, memRLUT, regs);
++static void intExecute(psxRegisters *regs) {
++    u32 (INT_ATTR *fetch)(struct psxRegisters *, const uintptr_t *, u32) = regs->ptrs.intFetch;
++    const uintptr_t *memRLUT = regs->ptrs.memRLUT;
++    extern int nano_slice_elapsed(void);
++    do {
++        if (fetch != fetchNoCache) {
++            unsigned remaining = 1024;
++            while (!regs->stop && remaining--)
++                execI_(fetch, memRLUT, regs);
++        } else if (nano_native_table && !Config.PreciseExceptions) {
++            nano_execute_ram(regs, memRLUT, nano_native_table);
++        } else {
++            nano_execute_ram(regs, memRLUT, NULL);
++        }
++    } while (!regs->stop && !nano_slice_elapsed());
+ }
+ 
+ static void intExecuteBp(psxRegisters *regs) {
+@@ -1217,8 +1272,15 @@
+ 	const uintptr_t *memRLUT = regs->ptrs.memRLUT;
+ 
+ 	regs->branchSeen = 0;
+-	while (!regs->branchSeen)
+-		execI_(fetch, memRLUT, regs);
++	while (!regs->branchSeen) {
++#ifdef NANO_PAL_PAGES
++        if (nano_pages_active && fetch == fetchNoCache && !Config.PreciseExceptions) {
++            if (nano_run_page(regs, 1)) continue;
++            ++nano_pages_fallback;
++        }
++#endif
++        execI_(fetch, memRLUT, regs);
++    }
+ }
+ 
+ static void intExecuteBlockBp(psxRegisters *regs, enum blockExecCaller caller) {
