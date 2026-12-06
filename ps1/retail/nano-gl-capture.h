@@ -54,11 +54,12 @@ static uint32_t nano_gl_key(int textured, int raw, int semi, uint32_t tpage, uin
 }
 
 /* Starts or continues a batch; 0 when the batch table is full. */
-/* Textures are the smallest aligned square (32 to 256 texels) holding a
-   primitive's texels; block = size code << 6 | x << 3 | y, kept in the
-   version's top byte. */
+/* Textures are the smallest square (32 to 256 texels) holding a
+   primitive's texels, starting on a 16-texel boundary;
+   block = size code << 8 | x / 16 << 4 | y / 16, kept in the version's
+   top 10 bits. */
 static int nano_gl_begin(uint32_t key, unsigned block) {
- uint32_t version = (key & ARCADE_GL_TEXTURED) ? (nano_gl_version(key) & 0xffffff) | block << 24 : 0;
+ uint32_t version = (key & ARCADE_GL_TEXTURED) ? (nano_gl_version(key) & 0x3fffff) | block << 22 : 0;
  if (nano_gl_cur_b) {
   nano_gl_batch_t *b = &nano_gl_cur_batches[nano_gl_cur_b - 1];
   if (b->key == key && b->version == version) return 1;
@@ -86,13 +87,12 @@ static void nano_gl_put(uint32_t key, int x, int y, uint32_t c, int u, int v) {
 }
 /* Picks the block for a texel range and moves u, v into it. */
 static unsigned nano_gl_block(int umin, int umax, int vmin, int vmax, int *du, int *dv) {
- for (int code = 3; code > 0; --code) {
-  int s = 256 >> code;
-  if (umin / s == umax / s && vmin / s == vmax / s && umax < 256 && vmax < 256) {
-   *du = umin / s * s; *dv = vmin / s * s;
-   return code << 6 | (umin / s) << 3 | vmin / s;
+ int ou = umin & ~15, ov = vmin & ~15, extent = umax - ou > vmax - ov ? umax - ou : vmax - ov;
+ for (int code = 3; code > 0; --code)
+  if (extent < 256 >> code) {
+   *du = ou; *dv = ov;
+   return code << 8 | ou >> 4 << 4 | ov >> 4;
   }
- }
  *du = *dv = 0;
  return 0;
 }
@@ -253,8 +253,8 @@ static inline uint16_t nano_gl_5551(uint16_t p) {
 const uint16_t *nano_gl_texels(uint32_t key, uint32_t version, int *size) {
  uint16_t *out = nano_gl_scratch(), lut[256];
  const uint16_t *vram = gpu.vram;
- unsigned block = version >> 24;
- int s = 256 >> (block >> 6), bu = (block >> 3 & 7) * s, bv = (block & 7) * s;
+ unsigned block = version >> 22;
+ int s = 256 >> (block >> 8), bu = (block >> 4 & 15) * 16, bv = (block & 15) * 16;
  int px = (key & 15) * 64, py = (key >> 4 & 1) * 256, depth = key >> 5 & 3;
  int cx = (key >> 7 & 63) * 16, cy = key >> 13 & 511;
  if (depth < 2) {
