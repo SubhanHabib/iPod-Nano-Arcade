@@ -41,10 +41,10 @@ def main():
     app.u.mem_write(trampoline, bytes.fromhex("1847"))
     assert app.call(trampoline | 1, state_addr, len(state), 0, mod["retro_unserialize"])
     app.ticks(args.ticks)
-    frame = struct.unpack("<10i", app.u.mem_read(mod["nano_gl_frame"], 40))
+    frame = struct.unpack("<11i", app.u.mem_read(mod["nano_gl_frame"], 44))
     rgb, w, h = app.rgb()
     Image.frombytes("RGB", (w, h), rgb).save(args.output)
-    print(f"gl={args.gl} triangles={frame[3] // 3} batches={frame[2]} source={frame[4:8]} texture_conversions={frame[9]} saved {args.output}")
+    print(f"gl={args.gl} triangles={frame[3] // 3} batches={frame[2]} source={frame[4:8]} texture_conversions={frame[9]} upload_bytes={frame[10]} saved {args.output}")
 
 
 if __name__ == "__main__":

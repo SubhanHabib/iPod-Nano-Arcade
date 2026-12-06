@@ -4,7 +4,7 @@
 
 /* The GL launcher owns the context and textures. Cores call these callbacks
    only inside its frame. Coordinates for UI pixels are physical panel pixels. */
-/* GL primitive lists. u, v are texels in a 256x256 texture. Batch keys: bits 0-21
+/* GL primitive lists. Equal key and version name the same texels. Batch keys: bits 0-21
    name a texture (equal key and version = same texels), then the flags below. */
 typedef struct { int16_t x, y; uint8_t r, g, b, a; int16_t u, v; } arcade_gl_vertex_t;
 typedef struct { uint32_t key, version; uint16_t first, count; } arcade_gl_batch_t;
@@ -13,8 +13,9 @@ enum {
     ARCADE_GL_TEXTURED = 1u << 22, ARCADE_GL_RAW = 1u << 23, ARCADE_GL_SEMI = 1u << 24,
     ARCADE_GL_MODE_SHIFT = 25, /* 0: B/2+F/2, 1: B+F, 2: B-F, 3: B+F/4 */
 };
-/* Returns 256x256 RGBA5551 texels for a key; valid until the next call. */
-typedef const uint16_t *arcade_gl_texels_t(uint32_t key);
+/* Returns size x size RGBA5551 texels for a batch's key and version; valid
+   until the next call. u, v are texels within that square. */
+typedef const uint16_t *arcade_gl_texels_t(uint32_t key, uint32_t version, int *size);
 typedef struct {
     void (*clear)(uint32_t argb);
     void (*dot)(int x, int y, uint32_t argb);

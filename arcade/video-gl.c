@@ -215,10 +215,13 @@ static arcade_gl_texels_t *tri_texels;
 static int tri_batch_count, tri_src[4], tri_out[3];
 static bool tri_wide;
 static GLuint tri_vbo;
-enum { TEXTURE_CACHE = 8 };
-static struct { uint32_t key, version, used; GLuint name; } tex_cache[TEXTURE_CACHE];
-static uint32_t tex_clock;
-static unsigned tex_uploads, tex_failures;
+/* Blocks are 32 to 256 texels square; the cache is bounded by bytes, and
+   a frame converts at most UPLOADS_PER_FRAME of them (the rest draw
+   untextured and catch up on later frames). */
+enum { TEXTURE_CACHE = 128, TEXTURE_BYTES = 1024 * 1024, UPLOADS_PER_FRAME = 48 };
+static struct { uint32_t key, version, used, bytes; GLuint name; } tex_cache[TEXTURE_CACHE];
+static uint32_t tex_clock, tex_bytes;
+static unsigned tex_uploads, tex_failures, frame_uploads;
 static void primitives(const arcade_gl_vertex_t *v, const arcade_gl_batch_t *b, int nb, arcade_gl_texels_t *texels,
                        int sx, int sy, int sw, int sh, int x, int dw, int dh, bool wide) {
     tri_vertices = v; tri_batches = b; tri_batch_count = nb; tri_texels = texels;
@@ -228,34 +231,51 @@ static void primitives(const arcade_gl_vertex_t *v, const arcade_gl_batch_t *b, 
     game_w = 0;
 }
 /* Binds the cached texture for a batch, converting it from VRAM on a miss. */
+/* Least recently used slot; with live set, only slots holding a texture. */
+static int lru_slot(bool live) {
+    int slot = -1;
+    for (int i = 0; i < TEXTURE_CACHE; ++i)
+        if ((!live || tex_cache[i].used) && (slot < 0 || tex_cache[i].used < tex_cache[slot].used)) slot = i;
+    return slot;
+}
+static void evict(int i) {
+    tex_bytes -= tex_cache[i].bytes;
+    tex_cache[i].bytes = tex_cache[i].used = 0;
+    tex_cache[i].key = ~0u;
+}
+/* Binds the cached texture for a batch, converting it from VRAM on a miss. */
 static bool bind_page(const arcade_gl_batch_t *b) {
-    uint32_t key = b->key & (ARCADE_GL_TEXTURE_MASK);
-    int slot = 0;
-    for (int i = 0; i < TEXTURE_CACHE; ++i) {
-        if (tex_cache[i].name && tex_cache[i].key == key && tex_cache[i].version == b->version) {
+    uint32_t key = b->key & ARCADE_GL_TEXTURE_MASK;
+    for (int i = 0; i < TEXTURE_CACHE; ++i)
+        if (tex_cache[i].used && tex_cache[i].key == key && tex_cache[i].version == b->version) {
             tex_cache[i].used = ++tex_clock;
             glBindTexture(GL_TEXTURE_2D, tex_cache[i].name);
             return true;
         }
-        if (tex_cache[i].used < tex_cache[slot].used) slot = i;
-    }
+    if (frame_uploads >= UPLOADS_PER_FRAME) return false;
+    ++frame_uploads;
+    int size, slot = lru_slot(false);
+    const uint16_t *texels = tri_texels(key, b->version, &size);
+    uint32_t bytes = size * size * 2;
+    evict(slot);
+    for (int i; tex_bytes + bytes > TEXTURE_BYTES && (i = lru_slot(true)) >= 0;) evict(i);
     if (!tex_cache[slot].name) glGenTextures(1, &tex_cache[slot].name);
     glBindTexture(GL_TEXTURE_2D, tex_cache[slot].name);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, tri_texels(key));
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size, size, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, texels);
     ++tex_uploads;
     if (glGetError() != GL_NO_ERROR) {
         ++tex_failures;
-        tex_cache[slot].used = 0;
-        tex_cache[slot].key = ~0u;
         return false;
     }
     tex_cache[slot].key = key;
     tex_cache[slot].version = b->version;
+    tex_cache[slot].bytes = bytes;
     tex_cache[slot].used = ++tex_clock;
+    tex_bytes += bytes;
     return true;
 }
 static void draw_triangles(void) {
@@ -276,10 +296,7 @@ static void draw_triangles(void) {
     }
     glMatrixMode(GL_PROJECTION);
     glLoadMatrixf(m);
-    glMatrixMode(GL_TEXTURE);
-    glLoadIdentity();
-    glScalef(1.0f / 256, 1.0f / 256, 1);
-    glMatrixMode(GL_MODELVIEW);
+    frame_uploads = 0;
     int count = 0;
     for (int i = 0; i < tri_batch_count; ++i)
         if (tri_batches[i].first + tri_batches[i].count > count) count = tri_batches[i].first + tri_batches[i].count;
@@ -294,7 +311,14 @@ static void draw_triangles(void) {
     for (int i = 0; i < tri_batch_count; ++i) {
         const arcade_gl_batch_t *b = &tri_batches[i];
         bool textured = (b->key & ARCADE_GL_TEXTURED) && bind_page(b);
-        if (textured) { glEnable(GL_TEXTURE_2D); glEnable(GL_ALPHA_TEST); }
+        if (textured) {
+            float scale = (1 << (b->version >> 30)) / 256.0f; /* block size code */
+            glMatrixMode(GL_TEXTURE);
+            glLoadIdentity();
+            glScalef(scale, scale, 1);
+            glMatrixMode(GL_MODELVIEW);
+            glEnable(GL_TEXTURE_2D); glEnable(GL_ALPHA_TEST);
+        }
         else { glDisable(GL_TEXTURE_2D); glDisable(GL_ALPHA_TEST); }
         if (b->key & ARCADE_GL_SEMI) {
             static const GLenum blend[4][2] = {

@@ -15,10 +15,10 @@ extern int nano_gl_mode;
 void *nano_gl_buffer(void);
 uint16_t *nano_gl_scratch(void); /* 128 KiB, texture conversion */
 void nano_gl_flip(void);
-const uint16_t *nano_gl_texels(uint32_t key);
+const uint16_t *nano_gl_texels(uint32_t key, uint32_t version, int *size);
 extern struct nano_gl_frame {
     const nano_gl_vertex_t *vertices;
     const nano_gl_batch_t *batches;
     int batch_count, count, x, y, w, h;
-    unsigned serial, uploads;
+    unsigned serial, uploads, upload_bytes;
 } nano_gl_frame;

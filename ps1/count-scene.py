@@ -155,7 +155,7 @@ def main():
     triangles = None
     if args.gl:
         import struct
-        _, _, batches, count, *_ = struct.unpack("<10i", m.u.mem_read(syms["nano_gl_frame"], 40))
+        _, _, batches, count, *_ = struct.unpack("<11i", m.u.mem_read(syms["nano_gl_frame"], 44))
         triangles = dict(triangles=count // 3, batches=batches)  # the picture comes from check-gl.py
     elif args.save_picture:
         from PIL import Image
