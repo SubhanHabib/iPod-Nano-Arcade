@@ -15,7 +15,7 @@ static int nano_gl_cur_n, nano_gl_cur_b;
 static uint16_t nano_gl_page_gen[32]; /* 16 x 2 pages of 64 x 256 VRAM pixels */
 
 static void nano_gl_setup(void) {
- nano_gl_cur_batches = nano_gl_batches[0];
+ nano_gl_cur_batches = nano_gl_batch_table(0);
  nano_gl_cur = nano_gl_buffer();
 }
 
@@ -214,7 +214,7 @@ void nano_gl_flip(void) {
   nano_gl_show_vram(sx, sy, sw, sh);
  }
  sx = sy = 0; /* captured coordinates are relative to the drawing area */
- nano_gl_batch_t *ob = nano_gl_batches[1];
+ nano_gl_batch_t *ob = nano_gl_batch_table(1);
  nano_gl_vertex_t *ov = (nano_gl_vertex_t *)((char *)nano_gl_buffer() + NANO_GL_HALF);
  int n = 0, nb = 0;
  for (int b = 0; b < nano_gl_cur_b; ++b) {
@@ -229,7 +229,7 @@ void nano_gl_flip(void) {
    }
    if (x1 < sx || y1 < sy || x0 >= sx + sw || y0 >= sy + sh) continue;
    memcpy(ov + n, t, 3 * sizeof(*t));
-   n += 3;
+   for (int k = 0; k < 3; ++k, ++n) { ov[n].x += ARCADE_GL_ORIGIN; ov[n].y += ARCADE_GL_ORIGIN; }
   }
   if (n == first) continue;
   if (nb && ob[nb - 1].key == in->key && ob[nb - 1].version == in->version) ob[nb - 1].count += n - first;

@@ -6,6 +6,8 @@
    only inside its frame. Coordinates for UI pixels are physical panel pixels. */
 /* GL primitive lists. Equal key and version name the same texels. Batch keys: bits 0-21
    name a texture (equal key and version = same texels), then the flags below. */
+/* Vertex x, y are pixels plus ARCADE_GL_ORIGIN, so they are never negative. */
+enum { ARCADE_GL_ORIGIN = 1024 };
 typedef struct { int16_t x, y; uint8_t r, g, b, a; int16_t u, v; } arcade_gl_vertex_t;
 typedef struct { uint32_t key, version; uint16_t first, count; } arcade_gl_batch_t;
 enum {
