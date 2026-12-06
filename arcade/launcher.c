@@ -22,12 +22,12 @@ static const struct {
     uint32_t hash;
     bool rgba_tiles;
 } systems[] = {
-    {"Genesis / Mega Drive", BUNDLE "genesis.hbapp", "/Data/Genesis/graphics.txt", GENESIS_HASH, true},
-    {"Game Boy / Color", BUNDLE "pocket.hbapp", "/Data/Pocket/graphics.txt", POCKET_HASH, true},
-    {"Game Boy Advance", BUNDLE "advance.hbapp", "/Data/Advance/graphics.txt", ADVANCE_HASH, true},
+    {"Genesis", BUNDLE "genesis.hbapp", "/Data/Genesis/graphics.txt", GENESIS_HASH, true},
+    {"Game Boy", BUNDLE "pocket.hbapp", "/Data/Pocket/graphics.txt", POCKET_HASH, true},
+    {"GB Advance", BUNDLE "advance.hbapp", "/Data/Advance/graphics.txt", ADVANCE_HASH, true},
     {"PlayStation", BUNDLE "ps1.hbapp", "/Data/PS1/graphics.txt", PS1_HASH, true},
 };
-enum { COUNT = sizeof(systems) / sizeof(systems[0]), FIRST_ROW = 62, ROW_HEIGHT = 62 };
+enum { COUNT = sizeof(systems) / sizeof(systems[0]), FIRST_ROW = 58, ROW_HEIGHT = 64 };
 static int panel_w,panel_h;
 static void *arena;
 static arcade_frame_t game_frame;
@@ -47,31 +47,46 @@ static void label(int x, int y, const char *s, int scale, uint32_t color) {
     }
 }
 
+static void fill(int x0,int y0,int x1,int y1,uint32_t c) {
+    for (int y=y0;y<y1;++y) for (int x=x0;x<x1;++x) arcade_gl.dot(x,y,c|0xff000000u);
+}
+static int text_w(const char *s,int scale){int n=0;while(s[n])++n;return n*8*scale;}
+/* iPod-style list: light nav bar, white rows, blue highlight. */
+static void nav_bar(const char *title,const char *right) {
+    int w=panel_w;
+    fill(0,0,w,54,0xf7f7f7);
+    fill(0,54,w,55,0xb2b2b2);
+    label(right?16:(w-text_w(title,2))/2,19,title,2,0x000000);
+    if (right) label(w-text_w(right,1)-10,23,right,1,0x007aff);
+}
+static void row(int i,const char *text,const char *value,bool hot) {
+    int w=panel_w, y=FIRST_ROW+i*ROW_HEIGHT;
+    if (hot) fill(0,y,w,y+ROW_HEIGHT,0x2f7bf5);
+    else fill(0,y,w,y+ROW_HEIGHT,0xffffff);
+    uint32_t ink=hot?0xffffff:0x000000;
+    label(18,y+(ROW_HEIGHT-16)/2,text,2,ink);
+    if (value) label(w-text_w(value,2)-18,y+(ROW_HEIGHT-16)/2,value,2,hot?0xffffff:0x8e8e93);
+    else label(w-30,y+(ROW_HEIGHT-16)/2,">",2,hot?0xffffff:0xc7c7cc);
+    if (!hot) fill(18,y+ROW_HEIGHT-1,w,y+ROW_HEIGHT,0xd9d9de);
+}
 static void picker(const char *message) {
     int w=panel_w;
     arcade_gl_menu();
+    fill(0,0,w,panel_h,0xffffff);
     if (settings) {
-        label(14,20,"Game settings",2,0xffffff);
-        label(16,89,"Show FPS",1,0xf4f5f1);
-        label(w-46,89,show_counter?"On":"Off",1,0x79dfd0);
-        label(16,154,"< Back",1,0x79dfd0);
-        if (message) label(12,202,message,1,0xf4f5f1);
+        nav_bar("Settings",0);
+        row(0,"Show FPS",show_counter?"On":"Off",false);
+        row(1,"< Back","",false);
+        if (message) label(12,FIRST_ROW+2*ROW_HEIGHT+16,message,1,0xff3b30);
         return;
     }
-    label(w-78,23,"Settings",1,0x79dfd0);
-    label(14, 20, "Arcade", 2, 0xffffff);
-    for (int i = 0; i < COUNT; ++i) {
-        int y = FIRST_ROW + i * ROW_HEIGHT;
-        for (int yy=y+2; yy<y+ROW_HEIGHT-2;++yy) for (int xx=6;xx<w-6;++xx)
-            arcade_gl.dot(xx,yy,i==pressed ? 0xff30423c : 0xff242424);
-        label(16, y + 26, systems[i].title, 1, 0xf4f5f1);
-        label(w - 24, y + 26, ">", 1, 0x79dfd0);
-    }
+    nav_bar("Arcade","Settings");
+    for (int i = 0; i < COUNT; ++i) row(i,systems[i].title,0,i==pressed);
 #ifdef VBA_HASH
-    label(14, 332, "Goodboy FPS test", 1, 0x79dfd0);
-    if (message) label(10, 368, message, 1, 0xf4f5f1);
+    label(14, 332, "Goodboy FPS test", 1, 0x007aff);
+    if (message) label(10, 368, message, 1, 0x000000);
 #else
-    if (message) label(10, FIRST_ROW + COUNT * ROW_HEIGHT + 16, message, 1, 0xf4f5f1);
+    if (message) label(10, FIRST_ROW + COUNT * ROW_HEIGHT + 16, message, 1, 0x3a3a3c);
 #endif
 }
 
@@ -171,10 +186,10 @@ static void dispatch(const hb_spoint_t *touch) {
     if (settings) {
         if (touch->down) {
             bool failed=false;
-            if (touch->y>=58 && touch->y<122) {
+            if (touch->y>=FIRST_ROW && touch->y<FIRST_ROW+ROW_HEIGHT) {
                 if (fps_set(!show_counter)) { show_counter=!show_counter; arcade_gl_show_fps(show_counter); }
                 else failed=true;
-            } else if (touch->y>=122 && touch->y<190) settings=false;
+            } else if (touch->y>=FIRST_ROW+ROW_HEIGHT && touch->y<FIRST_ROW+2*ROW_HEIGHT) settings=false;
             wait_for_lift=true;
             picker(failed?"Could not save setting":0);
         }
