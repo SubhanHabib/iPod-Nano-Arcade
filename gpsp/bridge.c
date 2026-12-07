@@ -68,6 +68,7 @@ static bool cache_cp15;
 static unsigned cache_evict = 6;
 static unsigned cache_syncs;
 static uintptr_t sync_begin, sync_end;
+static unsigned cache_wraps;
 static void jit_progress(const char *stage);
 extern void nano_dcache_evict(unsigned passes);
 static unsigned dcache_evict = 8;
@@ -85,9 +86,18 @@ static void svc_clean(uintptr_t a, uintptr_t e) {
     }
 }
 void __clear_cache(void *begin, void *end) {
+    /* No file writes here: synced flash writes inside a translation burst
+       (2-4 per sync) were the common factor in runs 11 and 12, which died
+       after ~40 writes. Sync details are kept in RAM and logged per frame. */
+    {   /* Count reuse of either cache (ROM or RAM) after gpSP flushes it. */
+        static uintptr_t rom_end, ram_end;
+        bool rom = (uintptr_t)begin >= (uintptr_t)rom_translation_cache;
+        uintptr_t *last = rom ? &rom_end : &ram_end;
+        if ((uintptr_t)begin < *last) ++cache_wraps;
+        *last = (uintptr_t)end;
+    }
     sync_begin = (uintptr_t)begin; sync_end = (uintptr_t)end;
-    if (++cache_syncs == 1) jit_progress("first sync: before");
-    else if (gpsp_frames < 4) jit_progress("sync before");
+    ++cache_syncs;
     if (cache_all) {
         /* gpsp-cache.txt "all": clean every byte translated so far. */
         svc_clean((uintptr_t)rom_translation_cache, (uintptr_t)rom_translation_ptr);
@@ -104,8 +114,6 @@ void __clear_cache(void *begin, void *end) {
     }
     nano_icache_evict(cache_evict);
     __asm__ volatile("dsb\n isb" : : : "memory");
-    if (cache_syncs == 1) jit_progress("first sync: done, about to run translated code");
-    else if (gpsp_frames < 4) jit_progress("sync done");
 }
 /* Dynarec progress, rewritten before each risky step so a crash leaves the
    last stage reached: stage, frame, cache syncs, CPU mode (0x10 = user). */
@@ -114,13 +122,13 @@ static void jit_progress(const char *stage) {
     char text[320];
     unsigned n = 0, mode;
     __asm__ volatile("mrs %0, cpsr" : "=r"(mode));
-    uint32_t v[15] = {gpsp_frames, cache_syncs, mode & 31, cache_cp15, cache_evict, dcache_evict, cache_all,
+    uint32_t v[16] = {gpsp_frames, cache_syncs, cache_wraps, mode & 31, cache_cp15, cache_evict, dcache_evict, cache_all,
                      reg[REG_PC], reg[REG_CPSR], (uint32_t)(sync_begin - (uintptr_t)rom_translation_cache), (uint32_t)(sync_end - sync_begin),
                      (uint32_t)((uintptr_t)rom_translation_ptr - (uintptr_t)rom_translation_cache), (uint32_t)((uintptr_t)ram_translation_ptr - (uintptr_t)ram_translation_cache),
                      (uint32_t)(uintptr_t)rom_translation_cache, (uint32_t)(uintptr_t)&jit_progress};
-    static const char *const names[15] = {" frame=", " syncs=", " cpu_mode=", " cp15=", " evict=", " devict=", " all=", " gba_pc=", " gba_cpsr=", " sync_off=", " sync_len=", " rom_fill=", " ram_fill=", " tcache=", " code="};
+    static const char *const names[16] = {" frame=", " syncs=", " wraps=", " cpu_mode=", " cp15=", " evict=", " devict=", " all=", " gba_pc=", " gba_cpsr=", " sync_off=", " sync_len=", " rom_fill=", " ram_fill=", " tcache=", " code="};
     while (*stage && n < 60) text[n++] = *stage++;
-    for (int i = 0; i < 15; ++i) {
+    for (int i = 0; i < 16; ++i) {
         for (const char *q = names[i]; *q; ++q) text[n++] = *q;
         char d[10]; int k = 0; uint32_t x = v[i];
         do { d[k++] = (char)('0' + x % 10); x /= 10; } while (x);
@@ -222,7 +230,7 @@ bool core_frame(unsigned pad) {
     update_input();
     rumble_frame_reset();
     clear_gamepak_stickybits();
-    if (gpsp_frames < 4 || (gpsp_frames % 60 == 0 && gpsp_frames <= 600)) jit_progress("before frame");
+    if (gpsp_frames < 4 || (gpsp_frames % 10 == 0 && gpsp_frames <= 600)) jit_progress("before frame");
     if(dynarec_enable) execute_arm_translate(execute_cycles);
     else execute_arm(execute_cycles);
     if (gpsp_frames < 4) jit_progress("after frame");
