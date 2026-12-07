@@ -49,20 +49,25 @@ int64_t filestream_read(RFILE *f,void *dest,int64_t length) {
     return n;
 }
 int filestream_close(RFILE *f) { (void)f; return 0; }
-/* Dynarec cache sync. Default: firmware SVC 70/7 only. With
-   /Data/Advance/gpsp-cache.txt containing "cp15", also clean the D-cache to
-   the point of unification and invalidate the I-cache and branch predictor
-   by line (Cortex-A5, 32-byte lines), as ARMv7 needs for freshly written
-   code. Those CP15 ops trap in user mode, so jit-progress.txt logs the CPU
-   mode first. */
+/* Dynarec cache sync. The firmware svc #70 selector 7 (hb_icache_invalidate)
+   is the OS's D-cache clean; it may leave stale I-cache lines, and user mode
+   cannot issue CP15 cache ops. Default: SVC, then evict the I-cache by running
+   a 64 KiB code sled (icache-evict.S). /Data/Advance/gpsp-cache.txt picks:
+     "svc"  - SVC only (run 6 behaviour)
+     "cp15" - SVC + CP15 by-line ops (only when not in user mode)
+     "evN"  - SVC + N sled passes (1-9, default 4) */
 extern uint32_t hb_fs_size(const char *);
 extern bool hb_fs_write(const char *, const void *, uint32_t);
+extern bool hb_fs_remove(const char *);
 extern uint32_t hb_fs_read_chunked(const char *, void *, uint32_t);
+extern void nano_icache_evict(unsigned passes);
 static bool cache_cp15;
+static unsigned cache_evict = 4;
 static unsigned cache_syncs;
 static void jit_progress(const char *stage);
 void __clear_cache(void *begin, void *end) {
     if (++cache_syncs == 1) jit_progress("first sync: before");
+    hb_icache_invalidate((uintptr_t)begin,(uintptr_t)end-(uintptr_t)begin);
     if (cache_cp15) {
         uintptr_t a = (uintptr_t)begin & ~(uintptr_t)31, e = (uintptr_t)end;
         for (uintptr_t p = a; p < e; p += 32) __asm__ volatile("mcr p15, 0, %0, c7, c11, 1" : : "r"(p) : "memory");
@@ -70,7 +75,7 @@ void __clear_cache(void *begin, void *end) {
         for (uintptr_t p = a; p < e; p += 32) __asm__ volatile("mcr p15, 0, %0, c7, c5, 1" : : "r"(p) : "memory");
         __asm__ volatile("mcr p15, 0, %0, c7, c5, 6\n dsb\n isb" : : "r"(0) : "memory");
     }
-    hb_icache_invalidate((uintptr_t)begin,(uintptr_t)end-(uintptr_t)begin);
+    nano_icache_evict(cache_evict);
     if (cache_syncs == 1) jit_progress("first sync: done, about to run translated code");
 }
 /* Dynarec progress, rewritten before each risky step so a crash leaves the
@@ -79,18 +84,24 @@ static void jit_progress(const char *stage) {
     char text[200];
     unsigned n = 0, mode;
     __asm__ volatile("mrs %0, cpsr" : "=r"(mode));
-    uint32_t v[6] = {gpsp_frames, cache_syncs, mode & 31, cache_cp15,
+    uint32_t v[7] = {gpsp_frames, cache_syncs, mode & 31, cache_cp15, cache_evict,
                      (uint32_t)(uintptr_t)rom_translation_cache, (uint32_t)(uintptr_t)&jit_progress};
-    static const char *const names[6] = {" frame=", " syncs=", " cpu_mode=", " cp15=", " tcache=", " code="};
+    static const char *const names[7] = {" frame=", " syncs=", " cpu_mode=", " cp15=", " evict=", " tcache=", " code="};
     while (*stage && n < 60) text[n++] = *stage++;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
         for (const char *q = names[i]; *q; ++q) text[n++] = *q;
         char d[10]; int k = 0; uint32_t x = v[i];
         do { d[k++] = (char)('0' + x % 10); x /= 10; } while (x);
         while (k) text[n++] = d[--k];
     }
     text[n++] = '\n';
-    hb_fs_write("/Data/Advance/jit-progress.txt", text, n);
+    /* Keep every stage so the file shows the whole path, not just the last write. */
+    static char history[4096];
+    static unsigned used;
+    if (used + n > sizeof(history)) used = 0;
+    memcpy(history + used, text, n);
+    used += n;
+    hb_fs_write("/Data/Advance/jit-progress.txt", history, used);
 }
 void netpacket_poll_receive(void) {}
 void netpacket_send(uint16_t client,const void *data,size_t length) { (void)client; (void)data; (void)length; }
@@ -110,12 +121,31 @@ const char *core_start(void) {
     const char *err = gpsp_cart_open(&cart_size);
     if (err) return err;
     dynarec_enable = gpsp_testing() ? !gpsp_test_interpreter() : !hb_fs_exists("/Data/Advance/gpsp-interpreter.txt");
-    if (dynarec_enable && hb_fs_size("/Data/Advance/gpsp-cache.txt") >= 4) {
-        char mode[4];
-        cache_cp15 = hb_fs_read_chunked("/Data/Advance/gpsp-cache.txt", mode, 4) == 4 && !memcmp(mode, "cp15", 4);
+    if (dynarec_enable && !gpsp_testing()) {
+        /* Crash fallback: jit-armed.txt is written before the dynarec runs and
+           removed after 600 good frames. If it is still there at launch, the
+           last dynarec run died: use the interpreter. gpsp-dynarec-retry.txt
+           forces one more try (it is consumed). */
+        if (hb_fs_exists("/Data/Advance/gpsp-dynarec-retry.txt")) {
+            hb_fs_remove("/Data/Advance/gpsp-dynarec-retry.txt");
+            hb_fs_remove("/Data/Advance/jit-armed.txt");
+        }
+        if (hb_fs_exists("/Data/Advance/jit-armed.txt")) {
+            dynarec_enable = 0;
+            hb_fs_write("/Data/Advance/jit-fallback.txt", "dynarec crashed last launch; using the interpreter\n", 51);
+        } else {
+            hb_fs_write("/Data/Advance/jit-armed.txt", "dynarec running\n", 16);
+        }
+    }
+    if (dynarec_enable && hb_fs_size("/Data/Advance/gpsp-cache.txt") >= 3) {
+        char mode[4] = {0};
+        hb_fs_read_chunked("/Data/Advance/gpsp-cache.txt", mode, 4);
+        if (!memcmp(mode, "svc", 3)) cache_evict = 0;
+        else if (!memcmp(mode, "cp15", 4)) cache_cp15 = true, cache_evict = 0;
+        else if (mode[0] == 'e' && mode[1] == 'v' && mode[2] >= '1' && mode[2] <= '9') cache_evict = (unsigned)(mode[2] - '0');
         unsigned cpsr;
         __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
-        if ((cpsr & 31) == 16) cache_cp15 = false; /* CP15 cache ops trap in user mode */
+        if ((cpsr & 31) == 16 && cache_cp15) cache_cp15 = false, cache_evict = 4; /* CP15 ops trap in user mode */
     }
     jit_progress("core_start");
     gba_screen_pixels=screen;
@@ -129,6 +159,7 @@ const char *core_start(void) {
     jit_progress("reset_gba");
     if (read_failed) return "Cartridge read failed";
     reset_gba();
+    jit_progress("reset done");
     return NULL;
 }
 bool core_frame(unsigned pad) {
@@ -148,6 +179,10 @@ bool core_frame(unsigned pad) {
     unsigned n=sound_read_samples(samples,1280);
     if(n) nano_audio_samples(samples,n,sound_frequency);
     ++gpsp_frames;
+    if (gpsp_frames == 600 && dynarec_enable && !gpsp_testing()) {
+        hb_fs_remove("/Data/Advance/jit-armed.txt");
+        hb_fs_remove("/Data/Advance/jit-fallback.txt");
+    }
     if (gpsp_frames == 97 && gpsp_testing()) {
         extern u8 *gamepak_buffers[];
         uint32_t words[] = {
