@@ -14,6 +14,25 @@ nano_icache_evict:
     subs r4, r4, #1
     bne 1b
 2:  pop {r4, pc}
+@ D-cache eviction: load one word from every 32-byte line of the 128 KiB sled,
+@ r0 passes. Filling the D-cache with these clean lines forces dirty lines
+@ (freshly written translated code) out to memory, in case the firmware
+@ clean misses part of a range.
+    .global nano_dcache_evict
+nano_dcache_evict:
+    cmp r0, #0
+    bxeq lr
+3:  ldr r1, =nano_icache_sled
+    add r2, r1, #(32768 * 4)
+4:  ldr r3, [r1], #32
+    cmp r1, r2
+    blo 4b
+    subs r0, r0, #1
+    bne 3b
+    dsb
+    bx lr
+    .ltorg
+    .align 6
 nano_icache_sled:
     @ Every slot is a taken branch to the next word, so the sled also
     @ overwrites branch-predictor entries left by reused translation-cache

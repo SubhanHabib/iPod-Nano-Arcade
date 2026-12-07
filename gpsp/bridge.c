@@ -55,7 +55,10 @@ int filestream_close(RFILE *f) { (void)f; return 0; }
    a 128 KiB code sled (icache-evict.S). /Data/Advance/gpsp-cache.txt picks:
      "svc"  - SVC only (run 6 behaviour)
      "cp15" - SVC + CP15 by-line ops (only when not in user mode)
-     "evN"  - SVC + N sled passes (1-9, default 6) */
+     "evN"  - SVC + N sled passes (1-9, default 6)
+     "all"  - also clean the whole translated range on every sync
+   The SVC is called per 4 KiB page on a 64-byte-aligned range, then the
+   D-cache is evicted by reading the sled (gpsp-no-devict.txt turns that off). */
 extern uint32_t hb_fs_size(const char *);
 extern bool hb_fs_write(const char *, const void *, uint32_t);
 extern bool hb_fs_remove(const char *);
@@ -66,11 +69,32 @@ static unsigned cache_evict = 6;
 static unsigned cache_syncs;
 static uintptr_t sync_begin, sync_end;
 static void jit_progress(const char *stage);
+extern void nano_dcache_evict(unsigned passes);
+static unsigned dcache_evict = 8;
+static bool cache_all;
+/* Firmware D-clean, 64-byte aligned at both ends and split at every 4 KiB
+   page, in case the service only handles one page or one aligned span. */
+static void svc_clean(uintptr_t a, uintptr_t e) {
+    a &= ~(uintptr_t)63;
+    e = (e + 63) & ~(uintptr_t)63;
+    while (a < e) {
+        uintptr_t next = (a + 4096) & ~(uintptr_t)4095;
+        if (next > e) next = e;
+        hb_icache_invalidate(a, next - a);
+        a = next;
+    }
+}
 void __clear_cache(void *begin, void *end) {
     sync_begin = (uintptr_t)begin; sync_end = (uintptr_t)end;
     if (++cache_syncs == 1) jit_progress("first sync: before");
     else if (gpsp_frames < 4) jit_progress("sync before");
-    hb_icache_invalidate((uintptr_t)begin,(uintptr_t)end-(uintptr_t)begin);
+    if (cache_all) {
+        /* gpsp-cache.txt "all": clean every byte translated so far. */
+        svc_clean((uintptr_t)rom_translation_cache, (uintptr_t)rom_translation_ptr);
+        svc_clean((uintptr_t)ram_translation_cache, (uintptr_t)ram_translation_ptr);
+    }
+    svc_clean((uintptr_t)begin, (uintptr_t)end);
+    nano_dcache_evict(dcache_evict);
     if (cache_cp15) {
         uintptr_t a = (uintptr_t)begin & ~(uintptr_t)31, e = (uintptr_t)end;
         for (uintptr_t p = a; p < e; p += 32) __asm__ volatile("mcr p15, 0, %0, c7, c11, 1" : : "r"(p) : "memory");
@@ -79,6 +103,7 @@ void __clear_cache(void *begin, void *end) {
         __asm__ volatile("mcr p15, 0, %0, c7, c5, 6\n dsb\n isb" : : "r"(0) : "memory");
     }
     nano_icache_evict(cache_evict);
+    __asm__ volatile("dsb\n isb" : : : "memory");
     if (cache_syncs == 1) jit_progress("first sync: done, about to run translated code");
     else if (gpsp_frames < 4) jit_progress("sync done");
 }
@@ -89,13 +114,13 @@ static void jit_progress(const char *stage) {
     char text[320];
     unsigned n = 0, mode;
     __asm__ volatile("mrs %0, cpsr" : "=r"(mode));
-    uint32_t v[13] = {gpsp_frames, cache_syncs, mode & 31, cache_cp15, cache_evict,
+    uint32_t v[15] = {gpsp_frames, cache_syncs, mode & 31, cache_cp15, cache_evict, dcache_evict, cache_all,
                      reg[REG_PC], reg[REG_CPSR], (uint32_t)(sync_begin - (uintptr_t)rom_translation_cache), (uint32_t)(sync_end - sync_begin),
                      (uint32_t)((uintptr_t)rom_translation_ptr - (uintptr_t)rom_translation_cache), (uint32_t)((uintptr_t)ram_translation_ptr - (uintptr_t)ram_translation_cache),
                      (uint32_t)(uintptr_t)rom_translation_cache, (uint32_t)(uintptr_t)&jit_progress};
-    static const char *const names[13] = {" frame=", " syncs=", " cpu_mode=", " cp15=", " evict=", " gba_pc=", " gba_cpsr=", " sync_off=", " sync_len=", " rom_fill=", " ram_fill=", " tcache=", " code="};
+    static const char *const names[15] = {" frame=", " syncs=", " cpu_mode=", " cp15=", " evict=", " devict=", " all=", " gba_pc=", " gba_cpsr=", " sync_off=", " sync_len=", " rom_fill=", " ram_fill=", " tcache=", " code="};
     while (*stage && n < 60) text[n++] = *stage++;
-    for (int i = 0; i < 13; ++i) {
+    for (int i = 0; i < 15; ++i) {
         for (const char *q = names[i]; *q; ++q) text[n++] = *q;
         char d[10]; int k = 0; uint32_t x = v[i];
         do { d[k++] = (char)('0' + x % 10); x /= 10; } while (x);
@@ -161,11 +186,13 @@ const char *core_start(void) {
             hb_fs_write("/Data/Advance/jit-armed.txt", "dynarec running\n", 16);
         }
     }
+    if (hb_fs_exists("/Data/Advance/gpsp-no-devict.txt")) dcache_evict = 0;
     if (dynarec_enable && hb_fs_size("/Data/Advance/gpsp-cache.txt") >= 3) {
         char mode[4] = {0};
         hb_fs_read_chunked("/Data/Advance/gpsp-cache.txt", mode, 4);
         if (!memcmp(mode, "svc", 3)) cache_evict = 0;
         else if (!memcmp(mode, "cp15", 4)) cache_cp15 = true, cache_evict = 0;
+        else if (!memcmp(mode, "all", 3)) cache_all = true;
         else if (mode[0] == 'e' && mode[1] == 'v' && mode[2] >= '1' && mode[2] <= '9') cache_evict = (unsigned)(mode[2] - '0');
         unsigned cpsr;
         __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
