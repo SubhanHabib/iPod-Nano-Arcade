@@ -80,6 +80,7 @@ void __clear_cache(void *begin, void *end) {
 }
 /* Dynarec progress, rewritten before each risky step so a crash leaves the
    last stage reached: stage, frame, cache syncs, CPU mode (0x10 = user). */
+static unsigned stage_files;
 static void jit_progress(const char *stage) {
     char text[200];
     unsigned n = 0, mode;
@@ -102,6 +103,17 @@ static void jit_progress(const char *stage) {
     memcpy(history + used, text, n);
     used += n;
     hb_fs_write("/Data/Advance/jit-progress.txt", history, used);
+    /* A rewritten, growing file may not survive an OS crash (only newly
+       created files did on the Nano), so each stage also gets its own new
+       file: jit-s00.txt, jit-s01.txt, ... The highest number is the last
+       stage reached. */
+    if (stage_files < 40) {
+        char name[] = "/Data/Advance/jit-s00.txt";
+        name[19] = (char)('0' + stage_files / 10);
+        name[20] = (char)('0' + stage_files % 10);
+        ++stage_files;
+        hb_fs_write(name, text, n);
+    }
 }
 void netpacket_poll_receive(void) {}
 void netpacket_send(uint16_t client,const void *data,size_t length) { (void)client; (void)data; (void)length; }
@@ -113,6 +125,12 @@ static int16_t controls(unsigned port,unsigned device,unsigned index,unsigned id
 extern bool nano_fastmem;
 extern bool gpsp_cart_keep;
 const char *core_start(void) {
+    for (unsigned i = 0; i < 40; ++i) {
+        char name[] = "/Data/Advance/jit-s00.txt";
+        name[19] = (char)('0' + i / 10);
+        name[20] = (char)('0' + i % 10);
+        if (hb_fs_exists(name)) hb_fs_remove(name);
+    }
     /* A/B switches for run-7 bisecting. */
     nano_fastmem = !hb_fs_exists("/Data/Advance/no-fastmem.txt");
     gpsp_cart_keep = !hb_fs_exists("/Data/Advance/no-cart-keep.txt");
@@ -171,7 +189,7 @@ bool core_frame(unsigned pad) {
     update_input();
     rumble_frame_reset();
     clear_gamepak_stickybits();
-    if (gpsp_frames < 4 || gpsp_frames == 60 || gpsp_frames == 600) jit_progress("before frame");
+    if (gpsp_frames < 4 || (gpsp_frames % 60 == 0 && gpsp_frames <= 600)) jit_progress("before frame");
     if(dynarec_enable) execute_arm_translate(execute_cycles);
     else execute_arm(execute_cycles);
     if (gpsp_frames < 4) jit_progress("after frame");
