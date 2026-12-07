@@ -52,21 +52,24 @@ int filestream_close(RFILE *f) { (void)f; return 0; }
 /* Dynarec cache sync. The firmware svc #70 selector 7 (hb_icache_invalidate)
    is the OS's D-cache clean; it may leave stale I-cache lines, and user mode
    cannot issue CP15 cache ops. Default: SVC, then evict the I-cache by running
-   a 64 KiB code sled (icache-evict.S). /Data/Advance/gpsp-cache.txt picks:
+   a 128 KiB code sled (icache-evict.S). /Data/Advance/gpsp-cache.txt picks:
      "svc"  - SVC only (run 6 behaviour)
      "cp15" - SVC + CP15 by-line ops (only when not in user mode)
-     "evN"  - SVC + N sled passes (1-9, default 4) */
+     "evN"  - SVC + N sled passes (1-9, default 6) */
 extern uint32_t hb_fs_size(const char *);
 extern bool hb_fs_write(const char *, const void *, uint32_t);
 extern bool hb_fs_remove(const char *);
 extern uint32_t hb_fs_read_chunked(const char *, void *, uint32_t);
 extern void nano_icache_evict(unsigned passes);
 static bool cache_cp15;
-static unsigned cache_evict = 4;
+static unsigned cache_evict = 6;
 static unsigned cache_syncs;
+static uintptr_t sync_begin, sync_end;
 static void jit_progress(const char *stage);
 void __clear_cache(void *begin, void *end) {
+    sync_begin = (uintptr_t)begin; sync_end = (uintptr_t)end;
     if (++cache_syncs == 1) jit_progress("first sync: before");
+    else if (gpsp_frames < 4) jit_progress("sync before");
     hb_icache_invalidate((uintptr_t)begin,(uintptr_t)end-(uintptr_t)begin);
     if (cache_cp15) {
         uintptr_t a = (uintptr_t)begin & ~(uintptr_t)31, e = (uintptr_t)end;
@@ -77,19 +80,22 @@ void __clear_cache(void *begin, void *end) {
     }
     nano_icache_evict(cache_evict);
     if (cache_syncs == 1) jit_progress("first sync: done, about to run translated code");
+    else if (gpsp_frames < 4) jit_progress("sync done");
 }
 /* Dynarec progress, rewritten before each risky step so a crash leaves the
    last stage reached: stage, frame, cache syncs, CPU mode (0x10 = user). */
 static unsigned stage_files;
 static void jit_progress(const char *stage) {
-    char text[200];
+    char text[320];
     unsigned n = 0, mode;
     __asm__ volatile("mrs %0, cpsr" : "=r"(mode));
-    uint32_t v[7] = {gpsp_frames, cache_syncs, mode & 31, cache_cp15, cache_evict,
+    uint32_t v[13] = {gpsp_frames, cache_syncs, mode & 31, cache_cp15, cache_evict,
+                     reg[REG_PC], reg[REG_CPSR], (uint32_t)(sync_begin - (uintptr_t)rom_translation_cache), (uint32_t)(sync_end - sync_begin),
+                     (uint32_t)((uintptr_t)rom_translation_ptr - (uintptr_t)rom_translation_cache), (uint32_t)((uintptr_t)ram_translation_ptr - (uintptr_t)ram_translation_cache),
                      (uint32_t)(uintptr_t)rom_translation_cache, (uint32_t)(uintptr_t)&jit_progress};
-    static const char *const names[7] = {" frame=", " syncs=", " cpu_mode=", " cp15=", " evict=", " tcache=", " code="};
+    static const char *const names[13] = {" frame=", " syncs=", " cpu_mode=", " cp15=", " evict=", " gba_pc=", " gba_cpsr=", " sync_off=", " sync_len=", " rom_fill=", " ram_fill=", " tcache=", " code="};
     while (*stage && n < 60) text[n++] = *stage++;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 13; ++i) {
         for (const char *q = names[i]; *q; ++q) text[n++] = *q;
         char d[10]; int k = 0; uint32_t x = v[i];
         do { d[k++] = (char)('0' + x % 10); x /= 10; } while (x);
@@ -107,7 +113,7 @@ static void jit_progress(const char *stage) {
        created files did on the Nano), so each stage also gets its own new
        file: jit-s00.txt, jit-s01.txt, ... The highest number is the last
        stage reached. */
-    if (stage_files < 40) {
+    if (stage_files < 100) {
         char name[] = "/Data/Advance/jit-s00.txt";
         name[19] = (char)('0' + stage_files / 10);
         name[20] = (char)('0' + stage_files % 10);
@@ -125,7 +131,7 @@ static int16_t controls(unsigned port,unsigned device,unsigned index,unsigned id
 extern bool nano_fastmem;
 extern bool gpsp_cart_keep;
 const char *core_start(void) {
-    for (unsigned i = 0; i < 40; ++i) {
+    for (unsigned i = 0; i < 100; ++i) {
         char name[] = "/Data/Advance/jit-s00.txt";
         name[19] = (char)('0' + i / 10);
         name[20] = (char)('0' + i % 10);
@@ -163,7 +169,7 @@ const char *core_start(void) {
         else if (mode[0] == 'e' && mode[1] == 'v' && mode[2] >= '1' && mode[2] <= '9') cache_evict = (unsigned)(mode[2] - '0');
         unsigned cpsr;
         __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
-        if ((cpsr & 31) == 16 && cache_cp15) cache_cp15 = false, cache_evict = 4; /* CP15 ops trap in user mode */
+        if ((cpsr & 31) == 16 && cache_cp15) cache_cp15 = false, cache_evict = 6; /* CP15 ops trap in user mode */
     }
     jit_progress("core_start");
     gba_screen_pixels=screen;
