@@ -1,0 +1,20 @@
+--- sio.c
++++ sio-nano.c
+@@ -88,7 +88,7 @@
+ static unsigned char adrH, adrL;
+ static unsigned int padst;
+ 
+-char Mcd1Data[MCD_SIZE], Mcd2Data[MCD_SIZE];
++char Mcd1Data[MCD_SIZE]; /* The disabled second card is allocated in the Nano card workspace. */
+ 
+ unsigned char McdDisable[2];
+ unsigned char McdFlag[2];
+@@ -405,6 +405,8 @@
+ 
+ void SaveMcd(char *mcd, char *data, uint32_t adr, int size) {
+ 	FILE *f;
++	extern void nano_card_changed(void);
++	if (data == Mcd1Data) nano_card_changed();
+ 
+ 	if (mcd == NULL || *mcd == 0 || strcmp(mcd, "none") == 0)
+ 		return;

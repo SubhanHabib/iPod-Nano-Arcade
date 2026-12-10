@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>org.xteink.nanopicodrive</string>
+<key>CFBundleName</key><string>PicoDrive</string>
+<key>CFBundleExecutable</key><string>picodrive</string>
+<key>HBAppKind</key><integer>1</integer>
+<key>HBIconGlyph</key><string>gamepad</string>
+<key>HBIconColor</key><string>#344e69</string>
+</dict></plist>

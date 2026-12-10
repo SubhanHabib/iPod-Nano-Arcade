@@ -1,0 +1,332 @@
+/* Arcade's game library: every console's games, found with the same rules (and the same
+ * full paths) as that console's own core uses, so the core finds the game Arcade names. */
+#pragma once
+#include <stdint.h>
+#include "nano_fs.h"
+#include "string.h"
+
+enum { C_PS1, C_N64, C_SNES, C_NES, C_GBA, C_GB, C_MD, C_SMS, C_GG, NCON };
+typedef struct {
+    const char *name, *upper, *badge, *core;   /* core: the folder under /Apps/Data/Arcade */
+    uint32_t bg, fg, art;                      /* card colour, its text; art: unused (the pads are full colour) */
+    uint8_t sil, stick;                        /* stick: an analogue stick exists (tilt Analogue) */
+} con_t;
+static const con_t cons[NCON] = {   /* short names everywhere (approved): PS1 N64 SNES NES GBA GB Genesis SMS GG */
+    {"PS1", "PS1", "PS1", "PS1", 0xc9cad1, 0x26262b, 0, SIL_PS, 1},
+    {"N64", "N64", "N64", "N64", 0x26282e, 0xffffff, 0, SIL_N64, 1},
+    {"SNES", "SNES", "SNES", "SNES", 0x7b6fc6, 0xffffff, 0, SIL_SNES, 0},
+    {"NES", "NES", "NES", "NES", 0xd23a33, 0xffffff, 0, SIL_NES, 0},
+    {"GBA", "GBA", "GBA", "GBA", 0x3b3492, 0xffffff, 0, SIL_GBA, 0},
+    {"GB", "GB", "GB", "GameBoy", 0x93a63b, 0x1e2a0b, 0, SIL_GB, 0},
+    {"Genesis", "GENESIS", "GENESIS", "Genesis", 0x8f1d22, 0xffffff, 0, SIL_GEN, 0},
+    {"SMS", "SMS", "SMS", "MasterSystem", 0x2a2a2d, 0xffffff, 0, SIL_MS, 0},
+    {"GG", "GG", "GG", "GameGear", 0x1d4e89, 0xffffff, 0, SIL_GG, 0},
+};
+
+#define MAXGAMES 280
+typedef struct {
+    uint8_t con;
+    uint32_t size;      /* bytes, 0 = unknown */
+    uint32_t h1, h2;    /* path hash: the key of its saved record */
+    char name[48];
+    char path[200];
+} game_t;
+static game_t games[MAXGAMES];
+static int ngames, con_count[NCON];
+
+static void hash_path(const char *s, uint32_t *a, uint32_t *b) {
+    uint32_t x = 2166136261u, y = 0x9747b28cu;
+    for (; *s; ++s) { x = (x ^ (uint8_t)*s) * 16777619u; y = (y ^ (uint8_t)*s) * 0x5bd1e995u; y ^= y >> 15; }
+    *a = x; *b = y | 1u;
+}
+static game_t *add(int con, const char *path, const char *name, uint32_t size) {
+    if (ngames >= MAXGAMES || strlen(path) >= sizeof games[0].path) return 0;
+    game_t *g = &games[ngames++];
+    memset(g, 0, sizeof *g);
+    g->con = (uint8_t)con; g->size = size;
+    memcpy(g->path, path, strlen(path) + 1);
+    size_t k = strlen(name); if (k > sizeof g->name - 1) k = sizeof g->name - 1;
+    memcpy(g->name, name, k); g->name[k] = 0;
+    hash_path(path, &g->h1, &g->h2);
+    con_count[con]++;
+    return g;
+}
+static uint32_t fsize(const char *p) {
+    nano_file_t *f = nano_fs_open(p);
+    if (!f) return 0;
+    uint32_t n = (uint32_t)nano_fs_size(f); nano_fs_close(f);
+    return n ? n : 1;
+}
+
+/* library.txt lines. skip_empty 1: blank lines do not count (Genesis, SNES, SMS, PS1); 0: every
+ * '\n' starts the next line (GB, GBA, NES) */
+static char lib[40][48];
+static void lib_read(const char *path, int n, int skip_empty) {
+    static char buf[4096];
+    memset(lib, 0, sizeof lib);
+    nano_file_t *f = nano_fs_open(path);
+    if (!f) return;
+    int got = nano_fs_pread(f, 0, buf, sizeof buf - 1);
+    nano_fs_close(f);
+    if (got <= 0) return;
+    int line = 0; unsigned k = 0;
+    for (int i = 0; i < got && line < n; ++i) {
+        char ch = buf[i];
+        if (skip_empty ? (ch == '\n' || ch == '\r') : ch == '\n') {
+            if (!skip_empty || k) { lib[line][k] = 0; ++line; k = 0; }
+            continue;
+        }
+        if (ch == '\r') continue;
+        if (k + 1 < sizeof lib[0] && ch >= 32 && ch < 127) lib[line][k++] = ch;
+    }
+}
+static void slot2(char *p, int at, int i) { p[at] = (char)('0' + i / 10); p[at + 1] = (char)('0' + i % 10); }
+/* "Game 07" style fallback names */
+static void numbered(char *o, const char *pre, int i) { size_t k = strlen(pre); memcpy(o, pre, k); slot2(o, (int)k, i); o[k + 2] = 0; }
+/* printable header bytes, runs of spaces folded */
+static void clean(char *o, const char *t, int n, unsigned cap) {
+    unsigned k = 0;
+    for (int j = 0; j < n && k + 1 < cap; ++j)
+        if (t[j] >= 32 && t[j] < 127 && !(t[j] == ' ' && (k == 0 || o[k - 1] == ' '))) o[k++] = t[j];
+    while (k && o[k - 1] == ' ') --k;
+    if (!k) o[k++] = '?';
+    o[k] = 0;
+}
+
+static void scan_gb(void) {
+    lib_read("/Data/GameBoy/library.txt", 32, 0);
+    for (int i = 0; i < 32; ++i) {
+        char p[40] = "/Data/GameBoy/Games/00/cart.bin"; slot2(p, 20, i);
+        nano_file_t *f = nano_fs_open(p);
+        if (!f) continue;
+        uint32_t size = (uint32_t)nano_fs_size(f);
+        char h[0x50];
+        int ok = nano_fs_pread(f, 0x100, h, sizeof h) == (int)sizeof h;
+        nano_fs_close(f);
+        if (!ok) continue;
+        char t[48];
+        if (lib[i][0]) memcpy(t, lib[i], sizeof t);
+        else { unsigned k = 0; for (unsigned j = 0x34; j < 0x44 && h[j] >= 32 && h[j] < 127; ++j) t[k++] = h[j]; if (!k) t[k++] = '?'; t[k] = 0; }
+        add(C_GB, p, t, size);
+    }
+}
+static void scan_gba(void) {
+    static const char *const slots[] = {
+        "/Data/Advance/Games/00/cart.bin", "/Data/Advance/Games/01/cart.bin", "/Data/Advance/Games/02/cart.bin",
+        "/Data/Advance/Games/03/cart.bin", "/Data/Advance/Games/04/cart.bin", "/Data/Advance/Games/05/cart.bin",
+        "/Data/Advance/Games/06/cart.bin", "/Data/Advance/Games/07/cart.bin", "/Data/Advance/Game.gba",
+        "/Apps/Data/GBA/game.gba",
+    };
+    lib_read("/Data/Advance/library.txt", 8, 0);
+    for (int i = 0; i < 10; ++i) {
+        nano_file_t *f = nano_fs_open(slots[i]);
+        if (!f) continue;
+        uint32_t size = (uint32_t)nano_fs_size(f);
+        char t[48], h[12];
+        if (i < 8 && lib[i][0]) memcpy(t, lib[i], sizeof t);
+        else if (nano_fs_pread(f, 0xa0, h, 12) == 12) { unsigned k = 0; for (; k < 12 && h[k] >= 32 && h[k] < 127; ++k) t[k] = h[k]; if (!k) t[k++] = '?'; t[k] = 0; }
+        else memcpy(t, "?", 2);
+        nano_fs_close(f);
+        add(C_GBA, slots[i], t, size);
+    }
+}
+static void scan_md(void) {
+    lib_read("/Data/Genesis/library.txt", 6, 1);
+    for (int i = 0; i < 7; ++i) {
+        char p[40] = "/Data/Genesis/Games/00/cart.bin"; slot2(p, 20, i);
+        if (i == 6) memcpy(p, "/Data/Genesis/Game.md", 22);
+        nano_file_t *f = nano_fs_open(p);
+        if (!f) continue;
+        uint32_t size = (uint32_t)nano_fs_size(f);
+        char t[48], h[48];
+        if (i < 6 && lib[i][0]) memcpy(t, lib[i], sizeof t);
+        else if (nano_fs_pread(f, 0x150, h, 48) == 48) clean(t, h, 48, 40);
+        else memcpy(t, "?", 2);
+        nano_fs_close(f);
+        add(C_MD, p, t, size);
+    }
+}
+static void scan_nes(void) {
+    lib_read("/Data/NES/library.txt", 12, 0);
+    for (int i = 0; i < 13; ++i) {
+        char p[40] = "/Data/NES/Games/00/cart.bin"; slot2(p, 16, i);
+        if (i == 12) memcpy(p, "/Data/NES/Game.nes", 19);
+        uint32_t size = fsize(p);
+        if (!size) continue;
+        char t[48];
+        if (i == 12) memcpy(t, "Game.nes", 9);
+        else if (lib[i][0]) memcpy(t, lib[i], sizeof t);
+        else numbered(t, "Game ", i);
+        add(C_NES, p, t, size);
+    }
+}
+static void scan_snes(void) {
+    lib_read("/Data/SNES/library.txt", 12, 1);
+    for (int i = 0; i < 13; ++i) {
+        char p[40] = "/Data/SNES/Games/00/cart.sfc"; slot2(p, 17, i);
+        if (i == 12) memcpy(p, "/Data/SNES/Game.sfc", 20);
+        nano_file_t *f = nano_fs_open(p);
+        if (!f) continue;
+        uint32_t size = (uint32_t)nano_fs_size(f);
+        char t[48];
+        if (i < 12 && lib[i][0]) memcpy(t, lib[i], sizeof t);
+        else {   /* LoROM 0x7fc0 or HiROM 0xffc0 title, after an optional 512-byte header */
+            uint32_t skip = (size & 0x7fff) == 0x200 ? 0x200u : 0u;
+            static const uint32_t at[2] = {0x7fc0, 0xffc0};
+            t[0] = 0;
+            for (int hh = 0; hh < 2 && !t[0]; ++hh) {
+                char h[21];
+                if (nano_fs_pread(f, skip + at[hh], h, 21) != 21) continue;
+                int ok = 1;
+                for (int j = 0; j < 21; ++j) if (h[j] && (h[j] < 32 || h[j] >= 127)) ok = 0;
+                if (ok) { clean(t, h, 21, 40); if (t[0] == '?') t[0] = 0; }
+            }
+            if (!t[0]) memcpy(t, "?", 2);
+        }
+        nano_fs_close(f);
+        add(C_SNES, p, t, size);
+    }
+}
+
+/* each console's top folder listing, for the disk diagnostic (arcade.c disk_diag) */
+static int scan_ok, scan_bad, scan_rc;
+static int top_list(const char *dir, int (*each)(void *, const char *, int), void *arg) {
+    int rc = nano_fs_list(dir, each, arg);
+    if (rc) { ++scan_bad; scan_rc = rc; } else ++scan_ok;
+    return rc;
+}
+/* folder listings (callbacks may not open files: collect names, then act) */
+struct scan { char found[40][100]; uint8_t dir[40]; unsigned n; int (*want)(const char *); };
+static int scan_one(void *arg, const char *name, int is_dir) {
+    struct scan *sc = (struct scan *)arg;
+    if (sc->n >= 40 || strlen(name) >= sizeof sc->found[0]) return 0;
+    if (!is_dir && !sc->want(name)) return 0;
+    if (is_dir && !strcmp(name, "Games")) return 0;
+    for (unsigned i = 0; i < sc->n; ++i) if (!strcmp(sc->found[i], name)) return 0;   /* NanoEmu lists a folder once per file */
+    memcpy(sc->found[sc->n], name, strlen(name) + 1); sc->dir[sc->n++] = is_dir != 0;
+    return 0;
+}
+static int ext_is(const char *n, const char *e) {   /* case-insensitive ".ext" */
+    size_t k = strlen(n), m = strlen(e);
+    if (k <= m + 1 || n[k - m - 1] != '.') return 0;
+    for (size_t i = 0; i < m; ++i) if ((n[k - m + i] | 32) != e[i]) return 0;
+    return 1;
+}
+static int want_sms(const char *n) { return ext_is(n, "sms") || ext_is(n, "gg") || ext_is(n, "sg"); }
+static int want_cue(const char *n) { return ext_is(n, "cue"); }
+/* the file name without the extension and without " (Europe) (En,Fr)" style tags */
+static void file_title(char *o, const char *file) {
+    const char *dot = strrchr(file, '.');
+    size_t k = dot ? (size_t)(dot - file) : strlen(file);
+    for (size_t i = 1; i < k; ++i) if (file[i] == '(' && file[i - 1] == ' ') { k = i - 1; break; }
+    if (k > 43) k = 43;
+    memcpy(o, file, k); o[k] = 0;
+}
+/* files in `top` and in its subfolders (one level, not Games) */
+static void scan_tree(int con, const char *top, int (*want)(const char *), int max_total, uint32_t (*size_of)(const char *)) {
+    static struct scan a, b;
+    int before = con_count[con];
+    a.n = 0; a.want = want;
+    if (top_list(top, scan_one, &a) != 0) return;
+    char p[200], t[48];
+    for (unsigned i = 0; i < a.n; ++i) {
+        if (a.dir[i] || con_count[con] - before >= max_total) continue;
+        if (strlen(top) + 1 + strlen(a.found[i]) >= sizeof p) continue;
+        strcpy(p, top); strcat(p, "/"); strcat(p, a.found[i]);
+        file_title(t, a.found[i]);
+        add(con, p, t, size_of(p));
+    }
+    for (unsigned i = 0; i < a.n; ++i) {
+        if (!a.dir[i]) continue;
+        char sub[200];
+        if (strlen(top) + 1 + strlen(a.found[i]) >= sizeof sub) continue;
+        strcpy(sub, top); strcat(sub, "/"); strcat(sub, a.found[i]);
+        b.n = 0; b.want = want;
+        if (nano_fs_list(sub, scan_one, &b) != 0) continue;
+        for (unsigned j = 0; j < b.n; ++j) {
+            if (b.dir[j] || con_count[con] - before >= max_total) continue;
+            if (strlen(sub) + 1 + strlen(b.found[j]) >= sizeof p) continue;
+            strcpy(p, sub); strcat(p, "/"); strcat(p, b.found[j]);
+            file_title(t, b.found[j]);
+            add(con, p, t, size_of(p));
+        }
+    }
+}
+static void scan_sms(int con) {
+    const char *data = con == C_GG ? "/Data/GameGear" : "/Data/MasterSystem";
+    char lp[48]; strcpy(lp, data); strcat(lp, "/library.txt");
+    lib_read(lp, 16, 1);
+    for (int i = 0; i < 16; ++i) {
+        char p[64]; strcpy(p, data); strcat(p, "/Games/00/cart.bin");
+        slot2(p, (int)strlen(data) + 7, i);
+        uint32_t size = fsize(p);
+        if (!size) continue;
+        char t[48];
+        if (lib[i][0]) memcpy(t, lib[i], sizeof t); else numbered(t, "Game ", i);
+        add(con, p, t, size);
+    }
+    scan_tree(con, data, want_sms, 40 - con_count[con], fsize);
+}
+/* a .cue's size: its first FILE "x.bin" beside it */
+static uint32_t cue_size(const char *cue) {
+    char buf[512];
+    nano_file_t *f = nano_fs_open(cue);
+    if (!f) return 0;
+    int n = nano_fs_pread(f, 0, buf, sizeof buf - 1);
+    nano_fs_close(f);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    char *q = strstr(buf, "FILE \"");
+    if (!q) return 0;
+    q += 6;
+    char *e = strchr(q, '"');
+    if (!e) return 0;
+    const char *slash = strrchr(cue, '/');
+    char p[200];
+    size_t a = (size_t)(slash - cue) + 1, b = (size_t)(e - q);
+    if (a + b + 1 > sizeof p) return 0;
+    memcpy(p, cue, a); memcpy(p + a, q, b); p[a + b] = 0;
+    return fsize(p);
+}
+static void scan_ps1(void) {
+    static const char *const legacy[] = { "/Data/PS1/Games/00", "/Data/PS1/Games/01", "/Data/PS1/Games/02", "/Data/PS1/Games/03", "/Data/PS1" };
+    lib_read("/Data/PS1/library.txt", 4, 1);
+    for (int i = 0; i < 5; ++i) {
+        char p[64]; strcpy(p, legacy[i]); strcat(p, "/disc.idx");
+        if (!fsize(p)) continue;
+        char t[48];
+        if (i < 4 && lib[i][0]) memcpy(t, lib[i], sizeof t);
+        else if (i == 4) memcpy(t, "Disc in /Data/PS1", 18);
+        else numbered(t, "Disc ", i);
+        add(C_PS1, legacy[i], t, 0);
+    }
+    scan_tree(C_PS1, "/Data/PS1", want_cue, 40, cue_size);
+}
+static int want_n64(const char *n) { return n[0] != '.' && (ext_is(n, "z64") || ext_is(n, "v64") || ext_is(n, "n64")); }
+static void scan_n64(void) {
+    static struct scan a;
+    a.n = 0; a.want = want_n64;
+    if (top_list("/Data/N64", scan_one, &a) != 0) return;
+    for (unsigned i = 0; i < a.n; ++i) {
+        if (a.dir[i]) continue;
+        char p[128], t[48];
+        if (strlen(a.found[i]) + 11 > sizeof p) continue;
+        strcpy(p, "/Data/N64/"); strcat(p, a.found[i]);
+        file_title(t, a.found[i]);
+        add(C_N64, p, t, fsize(p));
+    }
+}
+/* step 0..NCON-1: one console (for the progress bar) */
+static void scan_step(int con) {
+    switch (con) {
+    case C_PS1: scan_ps1(); break;
+    case C_N64: scan_n64(); break;
+    case C_SNES: scan_snes(); break;
+    case C_NES: scan_nes(); break;
+    case C_GBA: scan_gba(); break;
+    case C_GB: scan_gb(); break;
+    case C_MD: scan_md(); break;
+    case C_SMS: scan_sms(C_SMS); break;
+    case C_GG: scan_sms(C_GG); break;
+    }
+}

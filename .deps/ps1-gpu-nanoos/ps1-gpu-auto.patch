@@ -1,0 +1,274 @@
+--- a/src/ps1_main.c
++++ b/src/ps1_main.c
+@@ -413,12 +413,18 @@
+         text("\nSTATE "); word((uint32_t)sr); word(A->usec() - ts); publish();
+     }
+ 
+-    { /* polygons on the MBX GPU unless /Data/PS1/gpu_off exists; unai (CPU) otherwise or on failure */
++    { /* renderer: /Data/PS1/renderer.txt = auto (default: per frame, the cheaper), gpu (MBX) or cpu (unai);
++         /Data/PS1/gpu_off forces cpu. unai also when the MBX cannot open or faults. */
++        char want[8] = {0};
++        void *f = ps1_host_open("/Data/PS1/renderer.txt");
++        if (f) { ps1_host_pread(f, 0, want, sizeof want - 1u); ps1_host_close(f); }
++        for (unsigned i = 0; i < sizeof want; ++i) if (want[i] >= 'A' && want[i] <= 'Z') want[i] = (char)(want[i] + 32);
++        int mode = !memcmp(want, "cpu", 3) ? -1 : !memcmp(want, "gpu", 3) ? PS1GPU_GPU : PS1GPU_AUTO;
+         void *off = ps1_host_open("/Data/PS1/gpu_off");
+-        if (off) ps1_host_close(off);
+-        int gr = off ? 1 : ps1gpu_start(A);
+-        gpu_state = off ? "off" : gr ? "failed" : "mbx";
+-        text("\nGPU "); text(off ? "off (gpu_off)" : gr ? "failed, unai" : "mbx"); word((uint32_t)gr); publish();
++        if (off) { ps1_host_close(off); mode = -1; }
++        int gr = mode < 0 ? 1 : ps1gpu_start(A, mode);
++        gpu_state = mode < 0 ? (off ? "off" : "cpu") : gr ? "failed" : mode == PS1GPU_GPU ? "gpu" : "auto";
++        text("\nGPU "); text(gpu_state); word((uint32_t)gr); publish();
+     }
+     ps1_core_set_prof(gk.debug);
+ #ifdef PS1_PROF_REPORT
+@@ -454,6 +460,7 @@
+ 
+         uint32_t a = A->usec();
+         ps1_core_frame(keys);
++        ps1gpu_frame();
+         if (frames >= 1) show_name = 0;   /* two frames done: stop drawing marks over the game */
+         uint32_t b = A->usec();
+         if (frames < 3) ps1_host_mark("loop: audio");
+@@ -516,7 +523,7 @@
+             { uint32_t g[PS1GPU_STATS], pf[6], f = frames; ps1gpu_stats(g); ps1_core_prof(pf);
+               text("\nGPU on/alias "); word((uint32_t)ps1gpu_active()); word(g[21]); text("prims/draws/scenes/tiles/bg "); word(g[0]); word(g[1]); word(g[2]); word(g[18]); word(g[3]);
+               text("cpu_cmds all/area/mask/other "); word(g[4]); word(g[15]); word(g[16]); word(g[17]); text("blocks "); word(g[5]);
+-              text("faults/evict/hazard/full/err "); word(g[10]); word(g[11]); word(g[12]); word(g[19]); word(g[13]); word(g[22]); word(g[23]); word(g[24]); word(g[25]); text("retries "); word(g[38]); text("\nMBXT "); for (unsigned i_ = 26; i_ < 38; ++i_) word(g[i_]);
++              text("faults/evict/hazard/full/err "); word(g[10]); word(g[11]); word(g[12]); word(g[19]); word(g[13]); word(g[22]); word(g[23]); word(g[24]); word(g[25]); text("retries "); word(g[38]); text("\nAUTO frames_mbx/switches/probes/cpu_us/mbx_us/home_mbx/clear_cpu "); word(g[39]); word(g[40]); word(g[45]); word(g[41]); word(g[42]); word(g[46]); word(g[44]); text("\nMBXT "); for (unsigned i_ = 26; i_ < 38; ++i_) word(g[i_]);
+               /* per-frame split, us: emu frame (all), of it: draw cmds (record + CPU draws), GPU submit, GPU wait, readback, bg upload, tex convert; then present */
+               text("\nSPLIT us/frame emu "); word(emu_sum / f); text("cmds "); word(g[20] / f); text("submit "); word(g[14] / f); text("wait "); word(g[6] / f);
+               text("readback "); word(g[7] / f); text("bg "); word(g[8] / f); text("convert "); word(g[9] / f); text("present "); word(blit_sum / f);
+@@ -569,7 +576,9 @@
+         {   /* GPU (MBX) split, ms/frame over the run: emu CPU = emu frame minus the graphics parts */
+             uint32_t g[PS1GPU_STATS]; ps1gpu_stats(g);
+             uint32_t gfx = (g[20] + g[14] + g[6] + g[7] + g[8] + g[9]) / f, e = emu_sum / f;
+-            q = sl[10]; S(q, "gpu "); S(q, gpu_state[0] == 'm' && !ps1gpu_active() ? "mbx->unai" : gpu_state); S(q, " faults "); D(q, g[10]); S(q, " retry "); D(q, g[38]); S(q, " cpu cmds "); D(q, g[4]); *q = 0;
++            /* renderer: mode, share of frames on the MBX, auto switches, last probe unai/MBX ms, faults, retries */
++            q = sl[10]; S(q, "gpu "); S(q, g[10] ? "->cpu" : gpu_state); S(q, " "); D(q, (uint32_t)((uint64_t)g[39] * 100u / f)); S(q, "% sw "); D(q, g[40]);
++            S(q, " c/g "); MS(q, g[41]); S(q, "/"); MS(q, g[42]); S(q, " f "); D(q, g[10]); S(q, " r "); D(q, g[38]); *q = 0;
+             q = sl[11]; S(q, "ms cpu "); MS(q, e > gfx ? e - gfx : 0u); S(q, " cmd "); MS(q, g[20] / f); S(q, " sub "); MS(q, g[14] / f);
+             S(q, " wait "); MS(q, (g[6] + g[7]) / f); S(q, " up "); MS(q, (g[8] + g[9]) / f); S(q, " pres "); MS(q, blit_sum / f); *q = 0;
+         }
+--- a/src/ps1_gpu.c
++++ b/src/ps1_gpu.c
+@@ -17,7 +17,13 @@
+  *
+  * Not done on the GPU (flush, then unai draws into VRAM): lines, mask bit (E6), draw areas
+  * larger than 432x240, fills outside the draw area, sprites wrapping a texture page.
+- * A GPU fault switches back to unai for good. No dithering. Texture flip bits are ignored. */
++ * A GPU fault switches back to unai for good. No dithering. Texture flip bits are ignored.
++ *
++ * Auto mode (the default): the renderer is picked per frame by measured cost. Both renderers' time
++ * (command lists and scene flushes) is summed every frame; the chosen ("home") one runs, and every
++ * so often the other is tried for a few frames (a probe). The cheaper one becomes home. A sudden rise
++ * in the home renderer's cost (a new game screen) starts a probe at once. 2D screens, FMV and menus
++ * end up on unai when unai is cheaper there, 3D on the MBX when it is cheaper. */
+ #include "gl2prefix.h"
+ #include "gl2api.h"
+ /* prefix macros stay on: glXxx(#include "gl2prefix_undef.h"C, ...) = gl2x_glXxx */
+@@ -57,7 +63,11 @@
+ static const struct nanoos_api *api;
+ static uint32_t prog, alias;
+ static int loc_pos, loc_col, loc_uv, loc_a, loc_b;
+-static int on;            /* polygons go to the GPU */
++static int on;            /* polygons go to the GPU (this frame) */
++static int ready;         /* the GPU is open and has not faulted */
++static int automode;      /* pick the renderer per frame by measured cost */
++static uint32_t rt;       /* render us this frame, either renderer */
++static int timing;        /* inside a timed renderer call */
+ static int unai_stale;    /* unai's E1-E6 state is behind ex_regs */
+ static uint32_t st[PS1GPU_STATS];
+ static uint32_t *ex;      /* gpulib's ex_regs (E1..E6 at [1]..[6]) */
+@@ -204,6 +214,7 @@
+ static unsigned vn, nb, cur_tex;
+ static int scene;                         /* a scene is open */
+ static uint32_t clear_argb;
++static uint16_t clear_vram;               /* the clear colour as a VRAM pixel */
+ static int ax0, ay0, ax1, ay1;            /* its draw area (inclusive) */
+ static int dx0, dy0, dx1, dy1;            /* drawn bbox (inclusive), dx0 > dx1: none */
+ 
+@@ -239,13 +250,14 @@
+     st[13] = (uint32_t)rc; ++st[10];
+     if (B.fault) gl2_nano_recover(&B);
+     scene = 0; vn = nb = 0; scene_slots = 0;
+-    on = 0; unai_stale = 1;   /* unai from now on */
++    on = 0; ready = 0; unai_stale = 1;   /* unai from now on */
+ }
+ static void push_quad_raw(int r0, int c0, int r1, int c1, int u0, int v0, int u1, int v1, uint8_t r, uint8_t g, uint8_t b, uint8_t a, unsigned blend);
+ static int scene_open(int clear, uint32_t argb) {
+     area_of_regs(&ax0, &ay0, &ax1, &ay1);
+     scene = 1; ++serial; ++st[2]; dx0 = 1; dx1 = 0; dy0 = 1; dy1 = 0;
+     vn = nb = 0; clear_argb = clear ? argb : 0xff000000u;
++    clear_vram = (uint16_t)(((argb >> 19) & 31u) | ((argb >> 6) & 0x3e0u) | ((argb << 7) & 0x7c00u));
+     if (!clear) {   /* start from what VRAM holds: the area as a 512x512 texture, one opaque quad */
+         uint32_t t0 = api->usec();
+         const uint16_t *vram = gpu.vram; uint16_t *bg = CPU(BGTEX);
+@@ -258,7 +270,7 @@
+                 bg[mxt[x] | my] = (uint16_t)(0x8000u | ((p & 31u) << 10) | (p & 0x3e0u) | ((p >> 10) & 31u));
+             }
+         }
+-        cache_clean(bg, 512u * 512u * 2u);
++        cache_clean(bg, ((mxt[w - 1] | myt[h - 1]) + 1u) * 2u);   /* Morton order: (w-1, h-1) is the last texel used */
+         cur_tex = 1;
+         /* bg texel (x, y) = VRAM (ax0 + x, ay0 + y); push_quad_raw UVs are in 1/2048 units: x * 4 */
+         push_quad_raw(0, 0, w, h, 0, 0, w * 4, h * 4, 128, 128, 128, 128, BL_ALPHA);
+@@ -340,6 +352,12 @@
+     if (!scene) return;
+     scene = 0; scene_slots = 0;
+     if (dx0 > dx1 || dy0 > dy1) { vn = nb = 0; return; }
++    if (!nb) {   /* only the clearing fill: no GPU pass, fill VRAM on the CPU */
++        uint32_t t0 = api->usec();
++        for (int y = dy0; y <= dy1; ++y) { uint16_t *d = gpu.vram + y * 1024; for (int x = dx0; x <= dx1; ++x) d[x & 1023] = clear_vram; }
++        tex_invalidate(dx0, dy0, dx1, dy1); ++st[44]; st[7] += api->usec() - t0;
++        return;
++    }
+     /* only the drawn bbox needs rendering; pick the orientation with fewer tiles (transposed on a tie) */
+     unsigned bx = (unsigned)(dx0 - ax0), by = (unsigned)(dy0 - ay0), w = (unsigned)(dx1 - dx0 + 1), h = (unsigned)(dy1 - dy0 + 1);
+     unsigned trn, trm, nrn, nrm;
+@@ -569,9 +587,9 @@
+     }
+     return 0;
+ }
+-int ps1gpu_cmd_list(uint32_t *list, int count, uint32_t *ex_regs, int *cycles_sum, int *cycles_last, int *last_cmd) {
+-    if (!on) { sync_unai(); return __real_renderer_do_cmd_list(list, count, ex_regs, cycles_sum, cycles_last, last_cmd); }
++static int cmd_list(uint32_t *list, int count, uint32_t *ex_regs, int *cycles_sum, int *cycles_last, int *last_cmd) {
+     ex = ex_regs;
++    if (!on) { sync_unai(); return __real_renderer_do_cmd_list(list, count, ex_regs, cycles_sum, cycles_last, last_cmd); }
+     uint32_t t_in = api->usec(), t_flush = st[6] + st[7] + st[14];
+     int pos = 0, sum = 0, cyc = *cycles_last; int cmd = 0;
+     while (pos < count) {
+@@ -607,7 +625,12 @@
+     st[20] += api->usec() - t_in - (st[6] + st[7] + st[14] - t_flush);
+     return pos;
+ }
+-void __wrap_renderer_flush_queues(void) { if (on) scene_flush(); __real_renderer_flush_queues(); }
++/* render time, either renderer (the auto choice): command lists and flushes from gpulib */
++#define TIMED(stmt) do { if (timing) { stmt; } else { uint32_t t0_ = api ? api->usec() : 0u; timing = 1; stmt; timing = 0; if (api) rt += api->usec() - t0_; } } while (0)
++int ps1gpu_cmd_list(uint32_t *list, int count, uint32_t *ex_regs, int *cycles_sum, int *cycles_last, int *last_cmd) {
++    int r; TIMED(r = cmd_list(list, count, ex_regs, cycles_sum, cycles_last, last_cmd)); return r;
++}
++void __wrap_renderer_flush_queues(void) { if (on) TIMED(scene_flush()); __real_renderer_flush_queues(); }
+ void __wrap_renderer_update_caches(int x, int y, int w, int h, int state_changed) {
+     if (w > 0 && h > 0) {
+         int x1 = x + w - 1, y1 = y + h - 1;
+@@ -618,7 +641,7 @@
+     __real_renderer_update_caches(x, y, w, h, state_changed);
+ }
+ void __wrap_renderer_sync_ecmds(uint32_t *ecmds) {
+-    if (on) scene_flush();
++    if (on) TIMED(scene_flush());
+     __real_renderer_sync_ecmds(ecmds);
+     if (ecmds == ex) unai_stale = 0;
+ }
+@@ -651,8 +674,8 @@
+ static const char fs_src[] =
+     "precision mediump float;\nuniform sampler2D uTex;\nvarying vec4 vCol;\nvarying vec2 vUV;\n"
+     "void main(){ gl_FragColor = texture2D(uTex, vUV) * vCol * 2.0; }\n";
+-int ps1gpu_start(const struct nanoos_api *a) {
+-    if (on) return 0;
++int ps1gpu_start(const struct nanoos_api *a, int mode) {
++    if (ready) return 0;
+     api = a;
+     int rc = gl2_nano_open(&B, a, &C, progs, segment, sizeof segment / sizeof segment[0]);
+     if (rc) { st[13] = 0x100u | (uint32_t)(rc & 0xff); return rc; }
+@@ -687,13 +710,69 @@
+         cache_clean(w, 2048);
+     }
+     memset(tc, 0, sizeof tc); scene_slots = 0; last_slot = -1; scene = 0; vn = nb = 0;
+-    unai_stale = 1; on = 1;
++    unai_stale = 1; on = ready = 1; automode = mode == PS1GPU_AUTO;
++    st[43] = automode ? 1u : 2u;
+     return 0;
+ }
+ void ps1gpu_stop(void) {
+-    if (!on) return;
+-    scene_flush(); on = 0; unai_stale = 1;
++    if (!ready) return;
++    if (on) scene_flush();
++    on = ready = 0; unai_stale = 1;
+     gl2_nano_close(&B);
+ }
+-int ps1gpu_active(void) { return on; }
+-void ps1gpu_stats(uint32_t out[PS1GPU_STATS]) { st[21] = alias != 0; memcpy(out, st, sizeof st); }
++int ps1gpu_active(void) { return ready; }
++
++/* ---------- auto: the cheaper renderer, by measurement ---------- */
++static void use(int gpu_on) {   /* at a frame boundary */
++    if (gpu_on == on) return;
++    if (on) { scene_flush(); on = 0; unai_stale = 1; return; }
++    /* unai drew into VRAM without telling the texture cache: drop it */
++    for (unsigned i = 0; i < NSLOT; ++i) tc[i].live = 0;
++    last_slot = -1; scene_slots = 0; on = 1;
++}
++#define HIST 8u          /* home frames compared with a probe */
++#define PROBE_WARM 2u    /* first probe frames not counted (texture cache, unai state) */
++#define PROBE_RUN 6u     /* probe frames counted */
++static uint32_t hist[HIST], hn, ema, ema_base, since, period = 30u, probe, probe_sum, probe_n;
++static int home_gpu = 1;
++#ifndef PS1GPU_FLIP_TEST
++#define PS1GPU_FLIP_TEST 0   /* test builds: swap renderers every N frames */
++#endif
++void ps1gpu_frame(void) {
++    uint32_t r = rt; rt = 0;
++    if (on) ++st[39];
++    if (!ready || !automode) return;
++    if (PS1GPU_FLIP_TEST) { if (++since >= PS1GPU_FLIP_TEST) { since = 0; use(!on); ++st[40]; } return; }
++    if (probe) {   /* trying the other renderer */
++        if (probe <= PROBE_RUN) { probe_sum += r; ++probe_n; }
++        uint32_t home = 0; for (unsigned i = 0; i < HIST; ++i) home += hist[i];
++        home /= HIST;
++        /* hopeless already (far slower than home): stop early, the frames show */
++        int lost = probe <= PROBE_RUN && r > home * 4u + 8000u;
++        if (--probe && !lost) return;
++        uint32_t avg = probe_n ? probe_sum / probe_n : 0xffffffffu;
++        if (home_gpu) { st[41] = avg; st[42] = home; } else { st[41] = home; st[42] = avg; }
++        if (!lost && probe_n && avg + home / 16u + 200u < home) {   /* the other one is cheaper: it becomes home */
++            home_gpu = !home_gpu; ++st[40]; period = 240u;
++            for (unsigned i = 0; i < HIST; ++i) hist[i] = avg;
++            ema = ema_base = avg;
++        } else {
++            use(home_gpu);
++            if (period < 1920u) period *= 2u;   /* lost again: try less often */
++        }
++        since = 0;
++        return;
++    }
++    hist[hn++ % HIST] = r;
++    ema = ema ? ema - ema / 8u + r / 8u : r;
++    if (++since == 30u) ema_base = ema;   /* settled since the last choice */
++    /* a new screen (home cost up 1.5x or down 2x): the other renderer may now be cheaper, try it now */
++    int jump = since > 30u && (ema > ema_base + ema_base / 2u + 1000u || ema + 1000u < ema_base / 2u);
++    if (since >= period || jump) {
++        if (jump) period = 240u;
++        ema_base = ema; probe = PROBE_WARM + PROBE_RUN; probe_sum = probe_n = 0; ++st[45];
++        use(!home_gpu);
++        return;
++    }
++}
++void ps1gpu_stats(uint32_t out[PS1GPU_STATS]) { st[21] = alias != 0; st[46] = (uint32_t)home_gpu; memcpy(out, st, sizeof st); }
+--- a/src/ps1_gpu.h
++++ b/src/ps1_gpu.h
+@@ -4,12 +4,17 @@
+ struct nanoos_api;
+ /* 2 MB + 4 KB for PS1 VRAM in the game GPU arena: cached alias when it works, else uncached */
+ void *ps1gpu_vram(const struct nanoos_api *api);
+-int  ps1gpu_start(const struct nanoos_api *api);   /* 0: polygons go to the MBX from now on */
++#define PS1GPU_AUTO 0   /* per frame, whichever renderer measures cheaper */
++#define PS1GPU_GPU  1   /* the MBX always (unai only for what it cannot draw, or after a fault) */
++int  ps1gpu_start(const struct nanoos_api *api, int mode);   /* 0: the MBX is open (CPU mode: do not call) */
++void ps1gpu_frame(void);                            /* after every emulated frame: auto's choice */
+ void ps1gpu_stop(void);                             /* back to unai (flushes first) */
+-int  ps1gpu_active(void);
++int  ps1gpu_active(void);                           /* open and not faulted */
+ /* 0 prims, 1 draws, 2 scenes, 3 bg uploads, 4 cpu cmds, 5 blocks converted, 6 render wait us,
+    7 readback us, 8 bg us, 9 convert us, 10 faults, 11 tex evictions, 12 hazard flushes, 13 last error,
+    14 submit us (replay into the FIFO), 15 cpu cmds: area too big, 16 mask bit, 17 other, 18 tiles,
+    19 store-full flushes, 20 cmd_list us on the GPU path (record), 21 alias in use */
+-#define PS1GPU_STATS 39   /* 26-37 mbx_timings at the last failure, 38 retried tiles */   /* 22-25: last tile geometry, failure (b=begin|e=end+us), gl2 error site, vertices */
++/* 39 frames on the MBX, 40 renderer switches (auto), 41/42 last probe's unai/MBX us per frame, 43 mode
++   (1 auto, 2 gpu), 44 clear-only scenes filled on the CPU, 45 probes, 46 auto's home is the MBX */
++#define PS1GPU_STATS 47   /* 26-37 mbx_timings at the last failure, 38 retried tiles */   /* 22-25: last tile geometry, failure (b=begin|e=end+us), gl2 error site, vertices */
+ void ps1gpu_stats(uint32_t out[PS1GPU_STATS]);

@@ -1,0 +1,180 @@
+Walnut-CGB: emulate the line-153 LY quirk. LY reads 153 only for the first
+cycles of line 153, then reads 0 (and LYC=0 matches) for the rest of the line.
+Hi-colour games (Tomb Raider GBC) wait for LY 0 and stream palettes from there;
+without it every line pair gets the previous pair's palettes (garbled stills).
+Standalone: applies to pristine walnut_cgb.h a42c186 (CRs stripped, or patch -l).
+
+--- walnut_cgb.h
++++ walnut_cgb.h
+@@ -745,6 +745,8 @@
+ 		/* Set if MBC3O cart is used. */
+ 		bool cart_is_mbc3O : 1;
+ 	};
++	/* Line 153: 1 while LY still reads 153, 2 once LY reads 0. */
++	uint8_t ly153;
+ 
+ 	/* Cartridge information:
+ 	 * Memory Bank Controller (MBC) type. */
+@@ -1969,6 +1971,7 @@
+ 					IO_STAT_MODE_HBLANK;
+ 				/* LY fixed to 0 when LCD turned off. */
+ 				gb->hram_io[IO_LY] = 0;
++				gb->ly153 = 0;
+ 				/* Keep track of lcd_count to correctly track
+ 				 * passing time. */
+ 				gb->counter.lcd_off_count += gb->counter.lcd_count;
+@@ -5303,19 +5306,19 @@
+ 		/* New Scanline. HBlank -> VBlank or OAM Scan */
+ 		if(gb->counter.lcd_count >= LCD_LINE_CYCLES)
+ 		{
++			const uint8_t ly0_seen = (gb->ly153 == 2);
+ 			gb->counter.lcd_count -= LCD_LINE_CYCLES;
+ 
+-			/* Next line */
+-			gb->hram_io[IO_LY] = gb->hram_io[IO_LY] + 1;
+-			if (gb->hram_io[IO_LY] == LCD_VERT_LINES)
+-				gb->hram_io[IO_LY] = 0;
++			/* Next line. Line 153 wraps to 0 (it already reads 0 by now). */
++			gb->hram_io[IO_LY] = gb->ly153 ? 0 : gb->hram_io[IO_LY] + 1;
++			gb->ly153 = (gb->hram_io[IO_LY] == LCD_VERT_LINES - 1);
+ 
+-			/* LYC Update */
++			/* LYC Update (LYC=0 already matched during line 153) */
+ 			if(gb->hram_io[IO_LY] == gb->hram_io[IO_LYC])
+ 			{
+ 				gb->hram_io[IO_STAT] |= STAT_LYC_COINC;
+ 
+-				if(gb->hram_io[IO_STAT] & STAT_LYC_INTR)
++				if((gb->hram_io[IO_STAT] & STAT_LYC_INTR) && !ly0_seen)
+ 					gb->hram_io[IO_IF] |= LCDC_INTR;
+ 			}
+ 			else
+@@ -5451,6 +5454,22 @@
+ 			if (gb->counter.lcd_count < LCD_MODE3_LCD_DRAW_MIN_DURATION)
+ 				inst_cycles = LCD_MODE3_LCD_DRAW_MIN_DURATION - gb->counter.lcd_count;
+ 		}
++		/* Line 153 reads LY 153 only for its first cycles, then LY reads 0
++		 * (and LYC=0 matches) for the rest of the line. Hi-colour games such
++		 * as Tomb Raider wait for LY 0 and start streaming palettes here. */
++		else if(gb->ly153 == 1 && gb->counter.lcd_count >= 4)
++		{
++			gb->ly153 = 2;
++			gb->hram_io[IO_LY] = 0;
++			if(gb->hram_io[IO_LYC] == 0)
++			{
++				gb->hram_io[IO_STAT] |= STAT_LYC_COINC;
++				if(gb->hram_io[IO_STAT] & STAT_LYC_INTR)
++					gb->hram_io[IO_IF] |= LCDC_INTR;
++			}
++			else
++				gb->hram_io[IO_STAT] &= 0xFB;
++		}
+ 	} while(gb->gb_halt && (gb->hram_io[IO_IF] & gb->hram_io[IO_IE]) == 0);
+ 	/* If halted, loop until an interrupt occurs. */
+ 
+@@ -7232,19 +7251,19 @@
+ 		/* New Scanline. HBlank -> VBlank or OAM Scan */
+ 		if(gb->counter.lcd_count >= LCD_LINE_CYCLES)
+ 		{
++			const uint8_t ly0_seen = (gb->ly153 == 2);
+ 			gb->counter.lcd_count -= LCD_LINE_CYCLES;
+ 
+-			/* Next line */
+-			gb->hram_io[IO_LY] = gb->hram_io[IO_LY] + 1;
+-			if (gb->hram_io[IO_LY] == LCD_VERT_LINES)
+-				gb->hram_io[IO_LY] = 0;
++			/* Next line. Line 153 wraps to 0 (it already reads 0 by now). */
++			gb->hram_io[IO_LY] = gb->ly153 ? 0 : gb->hram_io[IO_LY] + 1;
++			gb->ly153 = (gb->hram_io[IO_LY] == LCD_VERT_LINES - 1);
+ 
+-			/* LYC Update */
++			/* LYC Update (LYC=0 already matched during line 153) */
+ 			if(gb->hram_io[IO_LY] == gb->hram_io[IO_LYC])
+ 			{
+ 				gb->hram_io[IO_STAT] |= STAT_LYC_COINC;
+ 
+-				if(gb->hram_io[IO_STAT] & STAT_LYC_INTR)
++				if((gb->hram_io[IO_STAT] & STAT_LYC_INTR) && !ly0_seen)
+ 					gb->hram_io[IO_IF] |= LCDC_INTR;
+ 			}
+ 			else
+@@ -7377,6 +7396,22 @@
+ 			/* If halted immediately jump to next LCD mode. */
+ 			if (gb->counter.lcd_count < LCD_MODE3_LCD_DRAW_MIN_DURATION)
+ 				inst_cycles = LCD_MODE3_LCD_DRAW_MIN_DURATION - gb->counter.lcd_count;
++		}
++		/* Line 153 reads LY 153 only for its first cycles, then LY reads 0
++		 * (and LYC=0 matches) for the rest of the line. Hi-colour games such
++		 * as Tomb Raider wait for LY 0 and start streaming palettes here. */
++		else if(gb->ly153 == 1 && gb->counter.lcd_count >= 4)
++		{
++			gb->ly153 = 2;
++			gb->hram_io[IO_LY] = 0;
++			if(gb->hram_io[IO_LYC] == 0)
++			{
++				gb->hram_io[IO_STAT] |= STAT_LYC_COINC;
++				if(gb->hram_io[IO_STAT] & STAT_LYC_INTR)
++					gb->hram_io[IO_IF] |= LCDC_INTR;
++			}
++			else
++				gb->hram_io[IO_STAT] &= 0xFB;
+ 		}
+ 	} while(gb->gb_halt && (gb->hram_io[IO_IF] & gb->hram_io[IO_IE]) == 0);
+ }
+@@ -7545,6 +7580,7 @@
+ 	}
+ 
+ 	gb->counter.lcd_count = 0;
++	gb->ly153 = 0;
+ 	gb->counter.div_count = 0;
+ 	gb->counter.tima_count = 0;
+ 	gb->counter.serial_count = 0;
+@@ -9743,19 +9779,19 @@
+ 		/* New Scanline. HBlank -> VBlank or OAM Scan */
+ 		if(gb->counter.lcd_count >= LCD_LINE_CYCLES)
+ 		{
++			const uint8_t ly0_seen = (gb->ly153 == 2);
+ 			gb->counter.lcd_count -= LCD_LINE_CYCLES;
+ 
+-			/* Next line */
+-			gb->hram_io[IO_LY] = gb->hram_io[IO_LY] + 1;
+-			if (gb->hram_io[IO_LY] == LCD_VERT_LINES)
+-				gb->hram_io[IO_LY] = 0;
++			/* Next line. Line 153 wraps to 0 (it already reads 0 by now). */
++			gb->hram_io[IO_LY] = gb->ly153 ? 0 : gb->hram_io[IO_LY] + 1;
++			gb->ly153 = (gb->hram_io[IO_LY] == LCD_VERT_LINES - 1);
+ 
+-			/* LYC Update */
++			/* LYC Update (LYC=0 already matched during line 153) */
+ 			if(gb->hram_io[IO_LY] == gb->hram_io[IO_LYC])
+ 			{
+ 				gb->hram_io[IO_STAT] |= STAT_LYC_COINC;
+ 
+-				if(gb->hram_io[IO_STAT] & STAT_LYC_INTR)
++				if((gb->hram_io[IO_STAT] & STAT_LYC_INTR) && !ly0_seen)
+ 					gb->hram_io[IO_IF] |= LCDC_INTR;
+ 			}
+ 			else
+@@ -9888,6 +9924,22 @@
+ 			if (gb->counter.lcd_count < LCD_MODE3_LCD_DRAW_MIN_DURATION)
+ 				inst_cycles = LCD_MODE3_LCD_DRAW_MIN_DURATION - gb->counter.lcd_count;
+ 		}
++		/* Line 153 reads LY 153 only for its first cycles, then LY reads 0
++		 * (and LYC=0 matches) for the rest of the line. Hi-colour games such
++		 * as Tomb Raider wait for LY 0 and start streaming palettes here. */
++		else if(gb->ly153 == 1 && gb->counter.lcd_count >= 4)
++		{
++			gb->ly153 = 2;
++			gb->hram_io[IO_LY] = 0;
++			if(gb->hram_io[IO_LYC] == 0)
++			{
++				gb->hram_io[IO_STAT] |= STAT_LYC_COINC;
++				if(gb->hram_io[IO_STAT] & STAT_LYC_INTR)
++					gb->hram_io[IO_IF] |= LCDC_INTR;
++			}
++			else
++				gb->hram_io[IO_STAT] &= 0xFB;
++		}
+ 	} while(gb->gb_halt && (gb->hram_io[IO_IF] & gb->hram_io[IO_IE]) == 0);
+ 	/* If halted, loop until an interrupt occurs. */
+ }
