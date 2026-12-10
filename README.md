@@ -107,6 +107,7 @@ The app bundle (`manifest.napp`, `app.hbapp`, `icon.bin`) goes in `build/stage-a
 
 ```sh
 tools/package-release.sh 1.0    # -> dist/arcade-1.0.zip
+tools/package-release.sh 1.0 lite   # -> dist/arcade-1.0-lite.zip, without PS1 and N64
 ```
 
 The script checks that every file in the staged `Apps/` tree is there, then zips only the app bundle, the kernel and the cores. It never includes settings, saves or games. To install, unzip and copy the `Apps` folder to the root of the iPod's disk, merging it with the folder that's already there. Then follow steps 3 and 4 above.

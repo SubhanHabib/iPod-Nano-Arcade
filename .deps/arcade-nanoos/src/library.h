@@ -317,7 +317,14 @@ static void scan_n64(void) {
     }
 }
 /* step 0..NCON-1: one console (for the progress bar) */
+/* ARCADE_HIDE_EXPERIMENTAL: a build without PS1 and N64 (their code stays, they are just not listed) */
+#ifdef ARCADE_HIDE_EXPERIMENTAL
+#define CON_HIDDEN(c) ((c) == C_PS1 || (c) == C_N64)
+#else
+#define CON_HIDDEN(c) 0
+#endif
 static void scan_step(int con) {
+    if (CON_HIDDEN(con)) return;
     switch (con) {
     case C_PS1: scan_ps1(); break;
     case C_N64: scan_n64(); break;
