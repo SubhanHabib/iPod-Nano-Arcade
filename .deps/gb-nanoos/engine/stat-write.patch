@@ -1,0 +1,35 @@
+--- walnut_cgb.h
++++ walnut_cgb.h
+@@ -664,8 +664,10 @@
+  * Only values within the `direct` struct may be modified directly by the
+  * front-end implementation. Other variables must not be modified.
+  */
++#define WALNUT_DMG_STAT_PROFILE 1
+ struct gb_s
+ {
++	bool dmg_stat_write;
+ 
+ #if (WALNUT_GB_SAFE_DUALFETCH_DMA || WALNUT_GB_SAFE_DUALFETCH_MBC)
+ 	bool prefetch_invalid;
+@@ -1980,6 +1982,21 @@
+ 		}
+ 
+ 		case 0x41:
++			if (gb->dmg_stat_write)
++			{
++				uint8_t stat = gb->hram_io[IO_STAT];
++				uint8_t mode = stat & STAT_MODE;
++				uint8_t sources = (stat & STAT_LYC_COINC) ? STAT_LYC_INTR : 0;
++				if (mode != IO_STAT_MODE_LCD_DRAW)
++					sources |= STAT_MODE_0_INTR << mode;
++				/* A DMG write briefly enables all STAT sources. Request
++				 * the interrupt only when the combined line rises. */
++				if ((gb->hram_io[IO_LCDC] & LCDC_ENABLE) && sources && !(stat & sources))
++					gb->hram_io[IO_IF] |= LCDC_INTR;
++				gb->hram_io[IO_STAT] = 0x80 | (val & STAT_USER_BITS) |
++					(stat & (STAT_LYC_COINC | STAT_MODE));
++				return;
++			}
+ 			gb->hram_io[IO_STAT] = (val & STAT_USER_BITS) | (gb->hram_io[IO_STAT] & STAT_MODE) | 0x80;
+ 			return;
+ 

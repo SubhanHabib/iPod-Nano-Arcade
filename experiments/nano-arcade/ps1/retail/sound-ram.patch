@@ -1,0 +1,34 @@
+--- spu.c
++++ spu-nano.c
+@@ -1267,8 +1267,10 @@
+  spu.pSpuBuffer = (unsigned char *)malloc(32768);      // alloc mixing buffer
+  spu.SSumLR = calloc(NSSIZE * 2, sizeof(spu.SSumLR[0]));
+ 
+- spu.XAStart = malloc(44100 * sizeof(uint32_t));       // alloc xa buffer
+- spu.XAEnd   = spu.XAStart + 44100;
++ // Synchronous Nano playback needs only a fraction of a second of XA queue.
++ enum { xa_queue_samples = 16384 };
++ spu.XAStart = malloc(xa_queue_samples * sizeof(*spu.XAStart));
++ spu.XAEnd   = spu.XAStart + xa_queue_samples;
+  spu.XAPlay  = spu.XAStart;
+  spu.XAFeed  = spu.XAStart;
+ 
+@@ -1425,7 +1427,8 @@
+  int i;
+ 
+  memset(&spu, 0, sizeof(spu));
+- spu.spuMemC = calloc(1, 512 * 1024 + 16);
++ extern unsigned char *nano_sound_ram(void);
++ spu.spuMemC = nano_sound_ram();
+  // a guard for runaway channels - End+Mute
+  spu.spuMemC[512 * 1024 + 1] = 1;
+ 
+@@ -1488,7 +1491,7 @@
+ 
+  exit_spu_thread();
+ 
+- free(spu.spuMemC);
++ /* nano_sound_ram belongs to the app image. */
+  spu.spuMemC = NULL;
+  free(spu.s_chan);
+  spu.s_chan = NULL;

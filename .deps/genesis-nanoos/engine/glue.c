@@ -1,0 +1,103 @@
+/* PicoDrive (Cyclone 68000 + DrZ80) <-> NanoOS host. Newlib headers, the
+ * same defines as nano-picodrive.a; the host only sees md_core.h. */
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <pico/pico_int.h>
+#include "../src/md_core.h"
+
+void *malloc(size_t); void free(void *); void *calloc(size_t, size_t); void *realloc(void *, size_t);
+static uint16_t screen[240 * 320] __attribute__((aligned(8)));
+static int16_t sound[2 * 1024] __attribute__((aligned(8)));
+static int view_top, view_lines = 224, view_left, view_width = 320;
+
+void *plat_mmap(unsigned long addr, size_t size, int need_exec, int is_fixed) {
+    (void)addr; (void)need_exec; (void)is_fixed;
+    void *p = malloc(size);
+    if (p) memset(p, 0, size);
+    return p;
+}
+void *plat_mremap(void *ptr, size_t oldsize, size_t newsize) { (void)oldsize; return realloc(ptr, newsize); }
+void plat_munmap(void *ptr, size_t size) { (void)size; free(ptr); }
+void *plat_mem_get_for_drc(size_t size) { (void)size; return NULL; }
+int plat_mem_set_exec(void *ptr, size_t size) { (void)ptr; (void)size; return 0; }
+void lprintf(const char *fmt, ...) { (void)fmt; }
+void emu_video_mode_change(int start_line, int line_count, int start_col, int col_count) {
+    view_top = start_line;
+    view_lines = line_count > 240 ? 240 : line_count;
+    view_left = start_col;
+    view_width = col_count > 320 ? 320 : col_count;
+    PicoDrawSetOutBuf(screen, 320 * 2);
+}
+void emu_32x_startup(void) {}
+void mp3_update(s32 *buffer, int length, int stereo) { (void)buffer; (void)length; (void)stereo; }
+void mp3_start_play(void *f, int pos) { (void)f; (void)pos; }
+/* newlib odds: no files, its stdio allocates through the SDK heap */
+struct _reent;
+void *_malloc_r(struct _reent *r, size_t n) { (void)r; return malloc(n); }
+void _free_r(struct _reent *r, void *p) { (void)r; free(p); }
+void *_calloc_r(struct _reent *r, size_t a, size_t b) { (void)r; return calloc(a, b); }
+void *_realloc_r(struct _reent *r, void *p, size_t n) { (void)r; return realloc(p, n); }
+int _close(int f) { (void)f; return -1; }
+int _fstat(int f, struct stat *s) { (void)f; (void)s; return -1; }
+int _gettimeofday(struct timeval *t, void *z) { (void)z; if (t) t->tv_sec = t->tv_usec = 0; return 0; }
+int _isatty(int f) { (void)f; return 0; }
+int _lseek(int f, int o, int w) { (void)f; (void)o; (void)w; return -1; }
+int _open(const char *p, int f, int m) { (void)p; (void)f; (void)m; return -1; }
+int _read(int f, void *b, size_t n) { (void)f; (void)b; (void)n; return -1; }
+int _write(int f, const void *b, size_t n) { (void)f; (void)b; return (int)n; }
+void *_sbrk(ptrdiff_t n) { (void)n; return (void *)-1; }
+int _kill(int p, int s) { (void)p; (void)s; return -1; }
+int _getpid(void) { return 1; }
+void _exit(int c) { (void)c; for (;;) {} }
+
+#define RING 8192u
+static int16_t ring[RING * 2];
+static uint32_t rw, rr;
+static void write_sound(int bytes) {
+    unsigned n = (unsigned)bytes / 4;
+    const int16_t *s = PicoIn.sndOut;
+    for (unsigned i = 0; i < n && rw - rr < RING; ++i) {
+        uint32_t k = rw++ % RING;
+        ring[k * 2] = s[i * 2]; ring[k * 2 + 1] = s[i * 2 + 1];
+    }
+}
+unsigned md_core_audio(int16_t *out, unsigned max, unsigned *rate) {
+    unsigned n = 0;
+    while (n < max && rr != rw) { uint32_t k = rr++ % RING; out[n * 2] = ring[k * 2]; out[n * 2 + 1] = ring[k * 2 + 1]; ++n; }
+    *rate = (unsigned)PicoIn.sndRate;
+    return n;
+}
+void *md_rom_buffer(size_t size) {
+    size_t capacity = 1;
+    while (capacity < size) capacity <<= 1;
+    capacity = (capacity + 0x7ffff) & ~(size_t)0x7ffff;
+    if (capacity - size < 4) capacity += 4;
+    return plat_mmap(0, capacity, 0, 0);
+}
+const char *md_core_start(void *rom, size_t size) {
+    PicoIn.opt = POPT_EN_STEREO | POPT_EN_FM | POPT_EN_PSG | POPT_EN_Z80 | POPT_ACC_SPRITES |
+                 POPT_DIS_32C_BORDER | POPT_EN_FM_DAC;
+    PicoIn.autoRgnOrder = 0x184;
+    PicoInit();
+    Byteswap(rom, rom, size);
+    if (PicoCartInsert(rom, size, NULL)) return "cartridge not recognised";
+    PicoSetInputDevice(0, PICO_INPUT_PAD_3BTN);
+    PicoSetInputDevice(1, PICO_INPUT_NOTHING);
+    PicoDrawSetOutFormat(PDF_RGB555, 0);
+    PicoDrawSetOutBuf(screen, 320 * 2);
+    PicoLoopPrepare();
+    PicoIn.sndRate = YM2612_NATIVE_RATE();
+    PicoIn.sndOut = sound;
+    PicoIn.writeSound = write_sound;
+    PsndRerate(0);
+    return NULL;
+}
+void md_core_frame(unsigned pad) { PicoIn.pad[0] = (unsigned short)pad; PicoIn.skipFrame = 0; PicoFrame(); }
+const uint16_t *md_core_pixels(int view[4]) {
+    view[0] = view_left; view[1] = view_top; view[2] = view_width; view[3] = view_lines;
+    return screen;
+}
+unsigned md_core_period(void) { return Pico.m.pal ? 20000u : 16667u; }

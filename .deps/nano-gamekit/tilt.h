@@ -1,0 +1,73 @@
+/* tilt.h -- tilt steering from the iPod nano 7G accelerometer (header only).
+ *
+ *   int  tilt_lr(int portrait);  -1 = tilted left, +1 = right, 0 = level, no
+ *                                sensor or an older kernel. Call once a frame.
+ *   void tilt_center(void);      take the way the iPod is held now as level
+ *                                (call when Tilt steering is switched on).
+ *
+ * Needs the NanoOS SDK's nano_tilt() (nano_app.h, kernel API v32: accel.c,
+ * the LIS3DH). Readings are milli-g in NanoApps' hb_accel frame: X towards
+ * the right edge and Y towards Home as held in portrait, Z out of the
+ * screen, face up z = +1000. "Right" is the right-hand side as the player
+ * sees the screen: portrait (Home at the bottom) -x, landscape with Home on
+ * the right -y, landscape with Home on the left +y (tilt_lr_orient()).
+ *
+ * The decision uses the sideways component minus the centre's: right/left
+ * once it passes sin 15 deg (259 mg), back to level below sin 10 deg (174 mg)
+ * so it does not flicker at the edge. Without tilt_center() the centre is
+ * flat (0). Each call costs one nano_tilt() call (at most ~0.15 ms of bus
+ * work, usually far less) and a few compares; a new sample arrives at most
+ * every 10 ms, between those the last one is reused.
+ *
+ * Define TILT_INVERT 1 before including (or set tilt_invert = 1) if right and
+ * left come out swapped on the device. */
+#ifndef NANO_GAMEKIT_TILT_H
+#define NANO_GAMEKIT_TILT_H
+#include <stdint.h>
+#include "nano_app.h"
+
+#ifndef TILT_ON_MG
+#define TILT_ON_MG 259     /* sin 15 deg */
+#endif
+#ifndef TILT_OFF_MG
+#define TILT_OFF_MG 174    /* sin 10 deg */
+#endif
+#ifndef TILT_INVERT
+#define TILT_INVERT 0
+#endif
+
+static int16_t tilt_cx, tilt_cy;               /* centre (milli-g) */
+static int8_t tilt_state;                      /* last answer: -1, 0, +1 */
+static uint8_t tilt_want_center;               /* centre on the next good sample */
+static uint8_t tilt_invert = TILT_INVERT;
+
+/* The centre is taken from the next sample that arrives (one may not be ready
+ * the instant the setting flips); until then the old centre stays. */
+static inline void tilt_center(void) {
+    int16_t x, y, z;
+    tilt_state = 0;
+    if (nano_tilt(&x, &y, &z) == 0) { tilt_cx = x; tilt_cy = y; tilt_want_center = 0; }
+    else tilt_want_center = 1;
+}
+
+/* orient: NANO_ORIENT_PORTRAIT, NANO_ORIENT_LANDSCAPE (Home right) or
+ * NANO_ORIENT_LANDSCAPE_LEFT (Home left). */
+static inline int tilt_lr_orient(uint32_t orient) {
+    int16_t x, y, z;
+    int r = nano_tilt(&x, &y, &z);
+    if (r == -2) return tilt_state = 0;        /* no accelerometer */
+    if (r) return tilt_state;                  /* no sample yet: keep the last answer */
+    if (tilt_want_center) { tilt_cx = x; tilt_cy = y; tilt_want_center = 0; }
+    int32_t dx = (int32_t)x - tilt_cx, dy = (int32_t)y - tilt_cy;
+    int32_t right = orient == NANO_ORIENT_PORTRAIT ? -dx : orient == NANO_ORIENT_LANDSCAPE_LEFT ? dy : -dy;
+    if (tilt_invert) right = -right;
+    int32_t keep = tilt_state > 0 ? right : -right;   /* towards the side held now */
+    if (tilt_state && keep >= TILT_OFF_MG) return tilt_state;
+    tilt_state = right >= TILT_ON_MG ? 1 : right <= -TILT_ON_MG ? -1 : 0;
+    return tilt_state;
+}
+
+static inline int tilt_lr(int portrait) {
+    return tilt_lr_orient(portrait ? NANO_ORIENT_PORTRAIT : NANO_ORIENT_LANDSCAPE);
+}
+#endif

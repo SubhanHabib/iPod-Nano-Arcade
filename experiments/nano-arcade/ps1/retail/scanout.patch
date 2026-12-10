@@ -1,0 +1,70 @@
+--- libretro.c
++++ libretro-nano.c
+@@ -117,6 +117,7 @@
+ static unsigned msg_interface_version = 0;
+ 
+ static void *vout_buf;
++static size_t vout_capacity;
+ static void *vout_buf_ptr;
+ static int vout_width = 256, vout_height = 240, vout_pitch_b = 256*2;
+ static int vout_fb_dirty;
+@@ -338,6 +339,17 @@
+    else
+    {
+       int bytes_pp = (current_fmt == RETRO_PIXEL_FORMAT_XRGB8888) ? 4 : 2;
++      if (vout_width <= 0 || vout_height <= 0 ||
++          vout_width > VOUT_MAX_WIDTH || vout_height > VOUT_MAX_HEIGHT)
++         exit(1);
++      size_t required = (size_t)vout_width * vout_height * bytes_pp;
++      if (required > vout_capacity) {
++         void *larger = realloc(vout_buf, required);
++         if (!larger)
++            exit(1);
++         vout_buf = larger;
++         vout_capacity = required;
++      }
+       vout_buf_ptr = vout_buf;
+       vout_pitch_b = vout_width * bytes_pp;
+    }
+@@ -3521,7 +3533,7 @@
+ static enum bios_mode get_bios_config(void);
+ static void prepare_bios(enum bios_mode mode);
+ 
+-void retro_run(void)
++static void nano_begin_frame(void)
+ {
+    //SysReset must be run while core is running,Not in menu (Locks up Retroarch)
+    if (reset_pending)
+@@ -3583,7 +3595,20 @@
+       update_variables(true);
+ 
+    psxRegs.stop = 0;
++}
++
++static bool frame_in_progress;
++int nano_frame_pending(void) { return frame_in_progress; }
++
++void retro_run(void)
++{
++   if (!frame_in_progress)
++      nano_begin_frame();
+    psxCpu->Execute(&psxRegs);
++   frame_in_progress = !psxRegs.stop;
++   if (frame_in_progress)
++      return;
++
+ 
+    if (pl_rearmed_cbs.fskip_dirty) {
+       if (frameskip_counter >= frameskip_interval || !pl_rearmed_cbs.fskip_force)
+@@ -4183,8 +4208,9 @@
+       exit(1);
+    }
+ 
+-   // alloc enough for RETRO_PIXEL_FORMAT_XRGB8888
+-   size_t vout_buf_size = VOUT_MAX_WIDTH * VOUT_MAX_HEIGHT * 4;
++   // The Nano uses RGB565. Grow on a mode change if a game needs a larger surface.
++   size_t vout_buf_size = 384 * 256 * sizeof(uint16_t);
++   vout_capacity = vout_buf_size;
+ #ifdef _3DS
+    // Place psx vram in linear mem to take advantage of its supersection mapping.
+    // The emu allocs 2x (0x201000 to be exact) but doesn't really need that much,

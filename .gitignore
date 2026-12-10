@@ -1,0 +1,45 @@
+# build outputs
+*.o
+*.a
+*.bin
+*.elf
+*.map
+*.hbapp
+*.napp
+*.deb
+*.prev*
+*.pre-*
+*.log
+__pycache__/
+.DS_Store
+build*/
+!/build/
+/build/*
+!/build/build-arcade-cores.sh
+!/build/nano-gpsp/
+/build/nano-n64/
+dist/
+# fetched toolchain packages (tools/fetch-deps.sh)
+/.deps/nano-newlib/
+# game data: never commit
+*.z64
+*.v64
+*.n64
+*.cue
+*.iso
+*.img
+*.chd
+*.pbp
+*.gb
+*.gbc
+*.gba
+*.sfc
+*.smc
+*.nes
+*.sms
+*.gg
+*.sav
+*.srm
+*.mcd
+*.mcr
+state.bin

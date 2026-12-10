@@ -1,0 +1,64 @@
+/* NanoOS N64: the interface between the Mupen64Plus core (new_dynarec, cxd4 RSP,
+ * rokuyon software RDP) and the app. Same calls as the rokuyon build, plus
+ * n64_core_bytes (heap the core takes when the cache is set up) and n64_log. */
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* supplied by the app */
+void *n64_alloc(unsigned size);
+void n64_free(void *p);
+unsigned n64_cart_size(void);
+bool n64_read_at(unsigned offset, void *dest, unsigned bytes);
+/* the core */
+int n64_open(void);                       /* 1 = running */
+void n64_step(unsigned cycles);           /* runs to the next video interrupt */
+void n64_keys(unsigned buttons, int x, int y);
+void n64_close(void);
+int n64_pal(void);                        /* 50 Hz cartridge */
+extern unsigned n64_frames;               /* video interrupts */
+extern unsigned n64_pictures;             /* video interrupts whose picture changed */
+extern unsigned n64_bank_count, n64_error;
+extern uint16_t *n64_picture;             /* RGB565, 320x240 (heap, set by n64_cache_init) */
+/* cartridge page cache (32 KiB pages): set up after the size is known, then fill.
+ * n64_cache_init first takes the core's own blocks (n64_core_bytes in all). */
+unsigned n64_core_bytes(void);
+int n64_cache_init(unsigned max_pages);
+int n64_cache_load(unsigned page);
+unsigned n64_cache_pages(void), n64_cache_cap(void);
+extern unsigned n64_rom_reads, n64_rom_evictions;
+uint32_t n64_pc(void);
+int n64_rsp_running(void);
+const char *n64_log(void);                /* core messages, newest last */
+extern unsigned n64_gfx_tasks, n64_tc_used;
+/* time split (microseconds, running totals): set n64_usec before n64_open.
+ * rsp = RSP tasks without the RDP work they start; rdp = RDP lists; vi = picture
+ * scan-out (GPU path: frame end + readback). CPU = time in n64_step minus these. */
+extern uint32_t (*n64_usec)(void);
+extern uint32_t n64_us_rsp, n64_us_rdp, n64_us_vi;
+/* graphics path, chosen before n64_open: 0 software RDP (LLE RSP + rokuyon),
+ * 1 GPU (gles2n64 display-list HLE drawing with NanoOS GLES2 on the MBX) */
+extern int n64_gpu;                       /* 1: HLE graphics on the MBX (set before n64_open) */
+extern int n64_gpu_rc;                    /* GL start: 1 direct readback, 2 row readback, <1 failed */
+extern uint32_t *(*n64_lcd_back)(void);
+extern unsigned nano_gl_frames, nano_gl_draws, nano_gl_tris, nano_gl_soft;
+extern uint32_t nano_gl_diag[9];
+extern unsigned nano_gl_bad[8];
+extern unsigned nano_gl_wait_max;
+extern unsigned nano_gl_probe[8];
+extern int nano_gl_skip_offscreen;   /* set before n64_open */
+/* RDRAM: n64_ram_bytes (4 MB default); with n64_ram_ext set (before n64_cache_init) the core
+ * uses that block instead of the heap: the app points it at 8 MB of the cached alias of the
+ * unused GPU arena so Expansion Pak games boot. n64_gpu_alias: the alias offset, 0 = none. */
+extern uint8_t *n64_ram_ext;
+extern unsigned n64_ram_bytes;
+extern uintptr_t n64_gpu_alias;
+unsigned n64_emumode(void);
+extern int nano_gl_failed;   /* GL path gave up; see nano_ogl.cpp */
+extern unsigned nano_gl_us_state, nano_gl_us_draw, nano_gl_tex_loads, nano_gl_us_wait, nano_gl_us_copy;
+#ifdef __cplusplus
+}
+#endif

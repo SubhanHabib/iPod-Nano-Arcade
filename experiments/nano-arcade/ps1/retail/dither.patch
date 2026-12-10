@@ -1,0 +1,99 @@
+--- soft.c
++++ soft-nano.c
+@@ -116,25 +116,25 @@
+     4, 3, 5, 2
+ };
+ 
+-static inline void Dither16(unsigned short * pdest,uint32_t r,uint32_t g,uint32_t b,unsigned short sM)
+-{
+- unsigned char coeff;
+- int x,y;
+-                 
+- x=pdest-psxVuw;
+- y=x>>10;
+- x-=(y<<10);
++/* Convert a clamped channel plus the 0..7 dither offset to 5 bits. */
++#define EIGHT(x) x,x,x,x,x,x,x,x
++static const unsigned char nano_dither[263] = {
++    EIGHT(0), EIGHT(1), EIGHT(2), EIGHT(3), EIGHT(4), EIGHT(5), EIGHT(6), EIGHT(7),
++    EIGHT(8), EIGHT(9), EIGHT(10), EIGHT(11), EIGHT(12), EIGHT(13), EIGHT(14), EIGHT(15),
++    EIGHT(16), EIGHT(17), EIGHT(18), EIGHT(19), EIGHT(20), EIGHT(21), EIGHT(22), EIGHT(23),
++    EIGHT(24), EIGHT(25), EIGHT(26), EIGHT(27), EIGHT(28), EIGHT(29), EIGHT(30), EIGHT(31),
++    31,31,31,31,31,31,31
++};
++#undef EIGHT
+ 
+- coeff = 7-dithertable[(y&3)*4+(x&3)];
+-
+- r=(r+coeff)>>3; g=(g+coeff)>>3; b=(b+coeff)>>3;
+-
+- /* Clamped 8-bit inputs can round only as high as 32. */
+- r-=r>>5; g-=g>>5; b-=b>>5;
+-
+- PUTLE16(pdest, ((unsigned short)b<<10) |
+-        ((unsigned short)g<<5) |
+-        (unsigned short)r | sM);
++static inline void Dither16(unsigned short *pdest, uint32_t r, uint32_t g,
++                            uint32_t b, unsigned short mask)
++{
++    unsigned offset = (unsigned)(pdest - psxVuw);
++    unsigned coeff = 7 - dithertable[((offset >> 8) & 12) | (offset & 3)];
++    PUTLE16(pdest, mask | nano_dither[(uint8_t)r + coeff] |
++                   (nano_dither[(uint8_t)g + coeff] << 5) |
++                   (nano_dither[(uint8_t)b + coeff] << 10));
+ }
+ 
+ /////////////////////////////////////////////////////////////////
+@@ -732,12 +732,25 @@
+ 
+ ////////////////////////////////////////////////////////////////////////
+ 
+-static inline void GetTextureTransColGX_Dither(unsigned short * pdest,unsigned short color,int32_t m1,int32_t m2,int32_t m3)
++/* Opaque texels dominate PS1 gouraud-textured scenes, so this per-pixel
++ * function is inlined into every span loop. The 5-bit dither result equals
++ * the table lookup above for every input: channels of 248 or more (or
++ * negative) saturate to 31, others give (v + offset) >> 3. */
++static const unsigned char nano_dither_offset[16] = {
++    0, 7, 1, 6,
++    5, 2, 4, 3,
++    6, 1, 7, 0,
++    3, 4, 2, 5
++};
++#define NANO_DITHER5(v, c) ((uint32_t)(v) >= 248u ? 31u : (uint32_t)((v) + (c)) >> 3)
++
++static inline __attribute__((always_inline)) void GetTextureTransColGX_Dither(unsigned short * pdest,unsigned short color,int32_t m1,int32_t m2,int32_t m3)
+ {
+  int32_t r,g,b;
++ unsigned offset, c;
+ 
+  if(color==0) return;
+- 
++
+  if(bCheckMask && (*pdest & HOST2LE16(0x8000))) return;
+ 
+  m1=(((XCOL1D(color)))*m1)>>4;
+@@ -786,19 +799,17 @@
+ #endif
+     }
+   }
+- else 
++ else
+   {
+    r=m1;
+    b=m2;
+    g=m3;
+   }
+ 
+- if(r&0x7FFFFF00) r=0xff;
+- if(b&0x7FFFFF00) b=0xff;
+- if(g&0x7FFFFF00) g=0xff;
+-
+- Dither16(pdest,r,b,g,sSetMask|(color&0x8000));
+-
++ offset = (unsigned)(pdest - psxVuw);
++ c = nano_dither_offset[((offset >> 8) & 12) | (offset & 3)];
++ PUTLE16(pdest, sSetMask | (color & 0x8000) | NANO_DITHER5(r, c) |
++                (NANO_DITHER5(b, c) << 5) | (NANO_DITHER5(g, c) << 10));
+ }
+ 
+ ////////////////////////////////////////////////////////////////////////

@@ -1,0 +1,974 @@
+/* NanoOS N64: gles2n64 drawing on the MBX through the NanoOS GLES2 runtime.
+ *
+ * Takes the place of OpenGL.cpp, ShaderCombiner.cpp and gles2N64.cpp of
+ * mupen64plus-video-gles2n64 (GPL-2.0, as is this file). The display-list
+ * interpreter (gSP/gDP/F3D*, texture cache) is upstream; this file draws.
+ *
+ * The MBX runtime runs one fixed-function style pass per draw, so the N64
+ * colour combiner is folded on the CPU: every channel becomes k*T + c per
+ * vertex (T: the texel), and the draw uses one of four small programs:
+ * vColor, T*vColor, (T.rgb*vColor.rgb, vColor.a), (vColor.rgb, T.a*vColor.a).
+ * No fog, no alpha test (approximated by blending), no noise.
+ *
+ * The frame is rendered into the landscape window surface at logical
+ * (0,0)-(320,240), ended synchronously at VI time and copied into the app's
+ * RGB565 picture, so the app's own presentation, controls and HUD are kept. */
+#include <string.h>
+#include <stdlib.h>
+#include <math.h>
+#include <stdint.h>
+#include "OpenGL.h"
+#include "Config.h"
+#include "N64.h"
+#include "RSP.h"
+#include "VI.h"
+#include "gDP.h"
+#include "gSP.h"
+#include "GBI.h"
+#include "Textures.h"
+#include "ShaderCombiner.h"
+
+extern "C" {
+#include "EGL/egl.h"
+#include "gl2std.h"
+#include "gl2_egl.h"
+extern uint32_t (*n64_usec)(void);
+extern uint32_t n64_us_rdp;
+extern unsigned n64_pictures;
+extern uint16_t *n64_picture;
+extern unsigned n64_ram_bytes;
+extern uintptr_t n64_gpu_alias;
+}
+extern "C" { int nano_gl_skip_offscreen = 1; }   /* skip drawing to buffers the VI never showed */
+
+/* ---------------- what the upstream objects link against ---------------- */
+u32 last_good_ucode = (u32)-1;
+void (*CheckInterrupts)(void);
+static void no_check_interrupts(void) {}
+void (*renderCallback)(int) = NULL;
+GLInfo OGL;
+Config config;
+void __indexmap_init();
+void __indexmap_clear();
+
+void Config_LoadConfig()
+{
+    memset(&config, 0, sizeof config);
+    config.version = 2;
+    config.window.width = config.window.refwidth = 320;
+    config.window.height = config.window.refheight = 240;
+    config.framebuffer.enable = 0;
+    config.framebuffer.xpos = 0; config.framebuffer.ypos = 0;
+    config.framebuffer.width = 320; config.framebuffer.height = 240;
+    config.video.force = 0; config.video.width = 320; config.video.height = 240;
+    config.texture.maxAnisotropy = 0; config.texture.enableMipmap = 0;
+    config.texture.forceBilinear = 0; config.texture.sai2x = 0;
+    config.texture.useIA = 0; config.texture.fastCRC = 1; config.texture.pow2 = 1;
+    config.updateMode = SCREEN_UPDATE_AT_VI_UPDATE;
+    config.ignoreOffscreenRendering = nano_gl_skip_offscreen;
+    config.enableFog = 0; config.enablePrimZ = 1; config.enableLighting = 1;
+    config.enableAlphaTest = 0; config.enableClipping = 1; config.enableFaceCulling = 1;
+    config.enableNoise = 0; config.tribufferOpt = 1;
+    config.autoFrameSkip = 0; config.targetFPS = 20; config.frameRenderRate = 1;
+}
+
+void Config_LoadRomConfig(unsigned char *header)
+{
+    for (int i = 0; i < 20; i++) config.romName[i] = header[0x20 + i];
+    config.romName[20] = 0;
+    for (int n = 19; n >= 0 && config.romName[n] == ' '; --n) config.romName[n] = 0;
+    switch (header[0x3e]) {
+    case 0x44: case 0x46: case 0x49: case 0x50: case 0x53: case 0x55: case 0x58: case 0x59:
+        config.romPAL = true; break;
+    default: config.romPAL = false; break;
+    }
+}
+
+/* ---------------- GL objects and a small state cache ---------------- */
+enum { P_C, P_TC, P_TRGB, P_TA, P_N };
+static GLuint prog[P_N];
+static int prog_ok[P_N];
+static GLint prog_sampler[P_N], prog_unit[P_N];   /* uTex location and the unit it is set to */
+static int gl_ready;
+static EGLDisplay dpy;
+static EGLSurface sfc;
+static EGLContext ctx;
+static void *npot_scratch;
+
+struct NV { float x, y, z, w, u, v; uint8_t c[4]; };   /* 28 bytes */
+static NV nv[VERTBUFF_SIZE + 4];
+static GLubyte nidx[ELEMBUFF_SIZE];
+static uint16_t stamp[VERTBUFF_SIZE];
+static uint8_t remap[VERTBUFF_SIZE];
+static uint16_t stamp_gen;
+
+static struct {
+    int prog, blend, sf, df, dtest, dfunc, dmask, cull, cullmode;
+    int vp[4];
+    const void *arr;
+} gs;
+
+static unsigned frame_draws;      /* draws since the GL frame began */
+static uint32_t *direct_target;   /* this frame's window target, when found */
+static int tgt_kind;              /* 0 qbuf(0), 1 lcd_back: tried first */
+static uint32_t *qbuf0(void);
+static uint32_t *(*lcd_back_fn)(void);
+static inline int px_match(uint32_t v, const uint8_t *p)
+{
+    return (uint8_t)(v >> 16) == p[0] && (uint8_t)(v >> 8) == p[1] && (uint8_t)v == p[2];
+}
+unsigned nano_gl_frames, nano_gl_draws, nano_gl_tris, nano_gl_soft;
+/* start-up check: clear readback, qbuf(0)[0], lcd_back[0], EGL frames/soft/fault, last rc/site, GL error */
+uint32_t nano_gl_diag[9];
+unsigned nano_gl_probe[8];   /* 0 tex uploads, 1 failed, 2 err<<16|fmt, 3 w<<16|h, 4 type, 5 textured draws, 6 untextured tri draws, 7 untextured texrects */
+/* where GL-path RDP time goes: state/texture update, draw calls (glDrawElements), us totals */
+/* Non-zero once the GL path is judged broken (1 readback fails, 2 GPU faults keep recurring,
+ * 3 test hook); nano_mupen.c then switches the game to the software RDP for good. */
+int nano_gl_failed;
+static unsigned bad_frames, rec_base, rec_frame, bad_since;
+extern "C" uint32_t gl2_egl_recoveries(void);
+unsigned nano_gl_us_state, nano_gl_us_draw, nano_gl_tex_loads, nano_gl_us_wait, nano_gl_us_copy;
+unsigned nano_gl_wait_max;   /* longest frame-end wait (us); the app resets it each second */
+extern "C" int gl2_egl_last_rc, gl2_egl_last_site;
+extern "C" int gl2_nano_dbg[4];
+/* readback failures: total, frame of first, GL error, EGL recoveries since open, last EGL rc/site, GPU wait us at last timeout, longest bad run */
+unsigned nano_gl_bad[8];
+
+static void use_prog(int p, int unit)
+{
+    if (gs.prog != p) { glUseProgram(prog[p]); gs.prog = p; }
+    if (p != P_C && prog_unit[p] != unit && prog_sampler[p] >= 0) { glUniform1i(prog_sampler[p], unit); prog_unit[p] = unit; }
+}
+static void set_blend(int on, int sf, int df)
+{
+    if (gs.blend != on) { if (on) glEnable(GL_BLEND); else glDisable(GL_BLEND); gs.blend = on; }
+    if (on && (gs.sf != sf || gs.df != df)) { glBlendFunc(sf, df); gs.sf = sf; gs.df = df; }
+}
+static void set_depth(int test, int func, int mask)
+{
+    if (gs.dtest != test) { if (test) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST); gs.dtest = test; }
+    if (test && gs.dfunc != func) { glDepthFunc(func); gs.dfunc = func; }
+    if (gs.dmask != mask) { glDepthMask(mask ? GL_TRUE : GL_FALSE); gs.dmask = mask; }
+}
+static void set_cull(int on, int mode)
+{
+    if (gs.cull != on) { if (on) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE); gs.cull = on; }
+    if (on && gs.cullmode != mode) { glCullFace(mode); gs.cullmode = mode; }
+}
+static void set_viewport(int x, int y, int w, int h)
+{
+    /* The runtime will not begin a frame whose viewport is empty or larger than the target
+     * (432x240 landscape); that faulted every frame and dropped the game to the soft RDP. */
+    if (w < 1) w = 1; else if (w > 432) w = 432;
+    if (h < 1) h = 1; else if (h > 240) h = 240;
+    if (gs.vp[0] != x || gs.vp[1] != y || gs.vp[2] != w || gs.vp[3] != h) {
+        glViewport(x, y, w, h);
+        gs.vp[0] = x; gs.vp[1] = y; gs.vp[2] = w; gs.vp[3] = h;
+    }
+}
+static void set_arrays(const NV *v)
+{
+    if (gs.arr == v) return;
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(NV), &v->x);
+    glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(NV), &v->c[0]);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(NV), &v->u);
+    gs.arr = v;
+}
+static void gs_forget(void)
+{
+    gs.prog = gs.blend = gs.sf = gs.df = gs.dtest = gs.dfunc = gs.dmask = gs.cull = gs.cullmode = -1;
+    gs.vp[0] = gs.vp[1] = gs.vp[2] = gs.vp[3] = -1;
+    gs.arr = 0;
+}
+
+/* ---------------- combiner ---------------- */
+static const u8 saRGBx[16] = { COMBINED, TEXEL0, TEXEL1, PRIMITIVE, SHADE, ENVIRONMENT, ONE, NOISE,
+                               ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO };
+static const u8 sbRGBx[16] = { COMBINED, TEXEL0, TEXEL1, PRIMITIVE, SHADE, ENVIRONMENT, CENTER, K4,
+                               ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO };
+static const u8 mRGBx[32] = { COMBINED, TEXEL0, TEXEL1, PRIMITIVE, SHADE, ENVIRONMENT, SCALE, COMBINED_ALPHA,
+                              TEXEL0_ALPHA, TEXEL1_ALPHA, PRIMITIVE_ALPHA, SHADE_ALPHA, ENV_ALPHA, LOD_FRACTION, PRIM_LOD_FRAC, K5,
+                              ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO };
+static const u8 aRGBx[8] = { COMBINED, TEXEL0, TEXEL1, PRIMITIVE, SHADE, ENVIRONMENT, ONE, ZERO };
+static const u8 sabAx[8] = { COMBINED, TEXEL0_ALPHA, TEXEL1_ALPHA, PRIMITIVE_ALPHA, SHADE_ALPHA, ENV_ALPHA, ONE, ZERO };
+static const u8 mAx[8] = { LOD_FRACTION, TEXEL0_ALPHA, TEXEL1_ALPHA, PRIMITIVE_ALPHA, SHADE_ALPHA, ENV_ALPHA, PRIM_LOD_FRAC, ZERO };
+
+static u8 dec[4][4];
+static int dec_cycles;          /* 1 or 2 */
+static int tex_tile;            /* -1 none, else tile 0/1 sampled on unit tex_tile */
+static u64 dec_mux;
+static u32 dec_cycle = 99;
+
+static int is_t0(u8 s) { return s == TEXEL0 || s == TEXEL0_ALPHA; }
+static int is_t1(u8 s) { return s == TEXEL1 || s == TEXEL1_ALPHA; }
+
+static void decode_combiner(void)
+{
+    u32 cyc = gDP.otherMode.cycleType;
+    if (cyc == dec_cycle && gDP.combine.mux == dec_mux) return;
+    dec_cycle = cyc; dec_mux = gDP.combine.mux;
+    memset(dec, ZERO, sizeof dec);
+    if (cyc == G_CYC_COPY) {
+        dec[0][3] = TEXEL0; dec[1][3] = TEXEL0_ALPHA; dec_cycles = 1;
+    } else if (cyc == G_CYC_FILL) {
+        dec[0][3] = SHADE; dec[1][3] = SHADE_ALPHA; dec_cycles = 1;
+    } else {
+        const gDPCombine &c = gDP.combine;
+        dec[0][0] = saRGBx[c.saRGB0]; dec[0][1] = sbRGBx[c.sbRGB0]; dec[0][2] = mRGBx[c.mRGB0]; dec[0][3] = aRGBx[c.aRGB0];
+        dec[1][0] = sabAx[c.saA0]; dec[1][1] = sabAx[c.sbA0]; dec[1][2] = mAx[c.mA0]; dec[1][3] = sabAx[c.aA0];
+        dec_cycles = cyc == G_CYC_2CYCLE ? 2 : 1;
+        if (dec_cycles == 2) {
+            dec[2][0] = saRGBx[c.saRGB1]; dec[2][1] = sbRGBx[c.sbRGB1]; dec[2][2] = mRGBx[c.mRGB1]; dec[2][3] = aRGBx[c.aRGB1];
+            dec[3][0] = sabAx[c.saA1]; dec[3][1] = sabAx[c.sbA1]; dec[3][2] = mAx[c.mA1]; dec[3][3] = sabAx[c.aA1];
+            /* as upstream: texel 0/1 are swapped in the second cycle */
+            for (int i = 2; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+                u8 &s = dec[i][j];
+                if (s == TEXEL0) s = TEXEL1; else if (s == TEXEL1) s = TEXEL0;
+                else if (s == TEXEL0_ALPHA) s = TEXEL1_ALPHA; else if (s == TEXEL1_ALPHA) s = TEXEL0_ALPHA;
+            }
+        }
+        for (int j = 0; j < 4; ++j) {   /* the combiner starts from zero */
+            if (dec[0][j] == COMBINED || dec[0][j] == COMBINED_ALPHA) dec[0][j] = ZERO;
+            if (dec[1][j] == COMBINED || dec[1][j] == COMBINED_ALPHA) dec[1][j] = ZERO;
+        }
+    }
+    for (int i = 0; i < 4; ++i) if (dec[i][2] == ZERO) dec[i][0] = dec[i][1] = ZERO;
+    /* the first cycle only matters if the second reads it */
+    int first = 1;
+    if (dec_cycles == 2) {
+        first = 0;
+        for (int i = 2; i < 4; ++i) for (int j = 0; j < 4; ++j)
+            if (dec[i][j] == COMBINED || dec[i][j] == COMBINED_ALPHA) first = 1;
+    }
+    int t0 = 0, t1 = 0;
+    for (int i = first ? 0 : 2; i < dec_cycles * 2; ++i) for (int j = 0; j < 4; ++j) {
+        t0 |= is_t0(dec[i][j]); t1 |= is_t1(dec[i][j]);
+    }
+    tex_tile = t0 ? 0 : t1 ? 1 : -1;
+}
+
+struct LF { float k, c; };
+static inline LF lf_sub(LF a, LF b) { LF r = { a.k - b.k, a.c - b.c }; return r; }
+static inline LF lf_add(LF a, LF b) { LF r = { a.k + b.k, a.c + b.c }; return r; }
+static inline LF lf_mul(LF a, LF b) { LF r = { a.k * b.k + a.k * b.c + a.c * b.k, a.c * b.c }; return r; }  /* T*T ~ T */
+
+static float prim_c[4], env_c[4], prim_lod;
+static inline LF cst(float c) { LF r = { 0, c }; return r; }
+
+static LF in_rgb(u8 s, int ch, const float *shade, const LF *crgb, LF ca)
+{
+    static const LF T = { 1, 0 };
+    switch (s) {
+    case COMBINED: return crgb[ch];
+    case TEXEL0: case TEXEL1: return T;
+    case PRIMITIVE: return cst(prim_c[ch]);
+    case SHADE: return cst(shade[ch]);
+    case ENVIRONMENT: return cst(env_c[ch]);
+    case COMBINED_ALPHA: return cst(ca.c + ca.k);     /* texel alpha taken as 1 */
+    case TEXEL0_ALPHA: case TEXEL1_ALPHA: return cst(1);
+    case PRIMITIVE_ALPHA: return cst(prim_c[3]);
+    case SHADE_ALPHA: return cst(shade[3]);
+    case ENV_ALPHA: return cst(env_c[3]);
+    case PRIM_LOD_FRAC: return cst(prim_lod);
+    case ONE: return cst(1);
+    default: return cst(0);
+    }
+}
+static LF in_a(u8 s, const float *shade, LF ca)
+{
+    static const LF T = { 1, 0 };
+    switch (s) {
+    case COMBINED: case COMBINED_ALPHA: return ca;
+    case TEXEL0_ALPHA: case TEXEL1_ALPHA: return T;
+    case PRIMITIVE_ALPHA: return cst(prim_c[3]);
+    case SHADE_ALPHA: return cst(shade[3]);
+    case ENV_ALPHA: return cst(env_c[3]);
+    case PRIM_LOD_FRAC: return cst(prim_lod);
+    case ONE: return cst(1);
+    default: return cst(0);
+    }
+}
+/* k[4], c[4]: the vertex colour as k*T + c, per channel */
+static void fold(const float *shade, float *k, float *c)
+{
+    LF rgb[3] = { { 0, 0 }, { 0, 0 }, { 0, 0 } }, a = { 0, 0 };
+    LF crgb[3] = { { 0, 0 }, { 0, 0 }, { 0, 0 } }, ca = { 0, 0 };
+    for (int cy = 0; cy < dec_cycles; ++cy) {
+        const u8 *dr = dec[cy * 2], *da = dec[cy * 2 + 1];
+        for (int ch = 0; ch < 3; ++ch)
+            rgb[ch] = lf_add(lf_mul(lf_sub(in_rgb(dr[0], ch, shade, crgb, ca), in_rgb(dr[1], ch, shade, crgb, ca)),
+                                    in_rgb(dr[2], ch, shade, crgb, ca)), in_rgb(dr[3], ch, shade, crgb, ca));
+        a = lf_add(lf_mul(lf_sub(in_a(da[0], shade, ca), in_a(da[1], shade, ca)), in_a(da[2], shade, ca)), in_a(da[3], shade, ca));
+        crgb[0] = rgb[0]; crgb[1] = rgb[1]; crgb[2] = rgb[2]; ca = a;
+    }
+    for (int ch = 0; ch < 3; ++ch) { k[ch] = rgb[ch].k; c[ch] = rgb[ch].c; }
+    k[3] = a.k; c[3] = a.c;
+}
+static inline uint8_t u8c(float f)
+{
+    if (!(f > 0.0f)) return 0;
+    if (f >= 1.0f) return 255;
+    return (uint8_t)(f * 255.0f + 0.5f);
+}
+
+/* Fold n vertex colours (shade: 4 floats each, stride in floats) into out[].c
+ * and pick the program. Returns the program index. */
+static float fk[VERTBUFF_SIZE + 4][4], fc[VERTBUFF_SIZE + 4][4];
+static int fold_all(const float *shade, int stride, int n, NV *out, int textured)
+{
+    float km_rgb = 0, cm_rgb = 0, km_a = 0, cm_a = 0;
+    for (int i = 0; i < n; ++i) {
+        fold(shade + i * stride, fk[i], fc[i]);
+        if (!textured) { for (int ch = 0; ch < 4; ++ch) { fc[i][ch] += fk[i][ch]; fk[i][ch] = 0; } continue; }
+        for (int ch = 0; ch < 3; ++ch) {
+            float a = fabsf(fk[i][ch]), b = fabsf(fc[i][ch]);
+            if (a > km_rgb) km_rgb = a;
+            if (b > cm_rgb) cm_rgb = b;
+        }
+        if (fabsf(fk[i][3]) > km_a) km_a = fabsf(fk[i][3]);
+        if (fabsf(fc[i][3]) > cm_a) cm_a = fabsf(fc[i][3]);
+    }
+    const float eps = 1.0f / 512.0f;
+    /* rgb: 0 constant, 1 texture; mixed: the texture times (k + c) when the texture dominates */
+    int trgb = textured && km_rgb > eps && km_rgb * 2.0f >= cm_rgb;
+    int ta = textured && km_a > eps && km_a * 2.0f >= cm_a;
+    int p = trgb ? (ta ? P_TC : P_TRGB) : (ta ? P_TA : P_C);
+    if (!prog_ok[p]) {
+        if (p == P_TRGB && prog_ok[P_TC]) { p = P_TC; ta = 1; for (int i = 0; i < n; ++i) { fk[i][3] = fc[i][3]; fc[i][3] = 0; } }
+        else { p = P_C; trgb = ta = 0; }
+    }
+    for (int i = 0; i < n; ++i) {
+        uint8_t *c = out[i].c;
+        for (int ch = 0; ch < 3; ++ch) c[ch] = u8c(trgb ? fk[i][ch] + fc[i][ch] : fc[i][ch] + (textured ? 0.5f * fk[i][ch] : 0.0f));
+        c[3] = u8c(ta ? fk[i][3] + fc[i][3] : fc[i][3] + (textured ? fk[i][3] : 0.0f));
+    }
+    return p;
+}
+
+/* ---------------- render state from gDP / gSP ---------------- */
+static int tri_blend, tri_sf, tri_df, tri_dtest, tri_dfunc, tri_dmask, tri_cull, tri_cullmode, tri_skip;
+
+static void blend_mode(void)
+{
+    u32 blender = gDP.otherMode.l >> 16, b1 = blender & 0xcccc, b2 = blender & 0x3333;
+    int on = 1, sf = GL_SRC_ALPHA, df = GL_ONE_MINUS_SRC_ALPHA;
+    switch (gDP.otherMode.cycleType) {
+    case G_CYC_FILL: on = 0; break;
+    case G_CYC_COPY: sf = GL_ONE; df = GL_ZERO; on = 0; break;
+    case G_CYC_2CYCLE:
+        if (gDP.otherMode.forceBlender && gDP.otherMode.depthCompare) break;
+        switch (b1 + b2) {
+        case BLEND_PASS + (BLEND_PASS >> 2): case BLEND_FOG_APRIM + (BLEND_PASS >> 2):
+        case BLEND_FOG_MEM_FOG_MEM + (BLEND_OPA >> 2): case BLEND_FOG_APRIM + (BLEND_OPA >> 2):
+        case BLEND_FOG_ASHADE + (BLEND_OPA >> 2): case BLEND_BI_AFOG + (BLEND_OPA >> 2):
+        case BLEND_FOG_ASHADE + (BLEND_NOOP >> 2): case BLEND_NOOP + (BLEND_OPA >> 2):
+        case BLEND_NOOP4 + (BLEND_NOOP >> 2): case BLEND_FOG_ASHADE + (BLEND_PASS >> 2):
+        case BLEND_FOG_3 + (BLEND_PASS >> 2):
+            on = 0; break;
+        case BLEND_PASS + (BLEND_OPA >> 2):
+            on = gDP.otherMode.cvgXAlpha && gDP.otherMode.alphaCvgSel; break;
+        case BLEND_PASS + (BLEND_XLU >> 2): case BLEND_FOG_ASHADE + (BLEND_XLU >> 2):
+        case BLEND_FOG_APRIM + (BLEND_XLU >> 2): case BLEND_FOG_MEM_FOG_MEM + (BLEND_PASS >> 2):
+        case BLEND_XLU + (BLEND_XLU >> 2): case BLEND_BI_AFOG + (BLEND_XLU >> 2):
+        case BLEND_XLU + (BLEND_FOG_MEM_IN_MEM >> 2): case BLEND_PASS + (BLEND_FOG_MEM_IN_MEM >> 2):
+            break;
+        case BLEND_FOG_ASHADE + 0x0301: df = GL_ZERO; break;
+        case 0x0c08 + 0x1111: sf = GL_ZERO; df = GL_DST_ALPHA; break;
+        default: if (b2 == (BLEND_PASS >> 2)) on = 0; break;
+        }
+        break;
+    default:
+        if (gDP.otherMode.forceBlender && gDP.otherMode.depthCompare && b1 != BLEND_FOG_ASHADE) break;
+        switch (b1) {
+        case BLEND_XLU: case BLEND_BI_AIN: case BLEND_FOG_MEM: case BLEND_FOG_MEM_IN_MEM:
+        case BLEND_BLENDCOLOR: case 0x00c0: break;
+        case BLEND_MEM_ALPHA_IN: sf = GL_ZERO; df = GL_DST_ALPHA; break;
+        case BLEND_OPA: case BLEND_PASS: case BLEND_NOOP: case BLEND_FOG_ASHADE:
+        case BLEND_FOG_MEM_3: case BLEND_BI_AFOG: on = 0; break;
+        case BLEND_FOG_APRIM: sf = GL_ONE_MINUS_SRC_ALPHA; df = GL_ZERO; break;
+        case BLEND_NOOP3: case BLEND_NOOP5: case BLEND_MEM: sf = GL_ZERO; df = GL_ONE; break;
+        default: break;
+        }
+    }
+    /* no alpha test on the MBX: cut-out modes blend instead */
+    if (!on && gDP.otherMode.cycleType < G_CYC_COPY &&
+        ((gDP.otherMode.alphaCompare == G_AC_THRESHOLD && !gDP.otherMode.alphaCvgSel) || gDP.otherMode.cvgXAlpha)) {
+        on = 1; sf = GL_SRC_ALPHA; df = GL_ONE_MINUS_SRC_ALPHA;
+    }
+    tri_blend = on; tri_sf = sf; tri_df = df;
+}
+
+void OGL_UpdateCullFace()
+{
+    tri_cull = 0; tri_skip = 0;
+    if (config.enableFaceCulling && (gSP.geometryMode & G_CULL_BOTH)) {
+        if ((gSP.geometryMode & G_CULL_BACK) && (gSP.geometryMode & G_CULL_FRONT)) tri_skip = 1;
+        else { tri_cull = 1; tri_cullmode = (gSP.geometryMode & G_CULL_BACK) ? GL_BACK : GL_FRONT; }
+    }
+}
+void OGL_UpdateViewport() {}
+void OGL_UpdateScissor() {}   /* the scissor would cost clip planes (a fourth leaves the GPU path) */
+void OGL_UpdateScale()
+{
+    if (VI.width == 0 || VI.height == 0) return;
+    OGL.scaleX = (float)config.framebuffer.width / (float)VI.width;
+    OGL.scaleY = (float)config.framebuffer.height / (float)VI.height;
+}
+static void tri_viewport(void)
+{
+    int x = config.framebuffer.xpos + (int)(gSP.viewport.x * OGL.scaleX);
+    int y = config.framebuffer.ypos + (int)((VI.height - (gSP.viewport.y + gSP.viewport.height)) * OGL.scaleY);
+    int w = (int)(gSP.viewport.width * OGL.scaleX);
+    int h = (int)(gSP.viewport.height * OGL.scaleY);
+    if (w <= 0 || h <= 0) { x = config.framebuffer.xpos; y = config.framebuffer.ypos; w = config.framebuffer.width; h = config.framebuffer.height; }
+    set_viewport(x, y, w, h);
+}
+
+void OGL_UpdateStates()
+{
+    decode_combiner();
+    if (gSP.changed & CHANGED_GEOMETRYMODE) OGL_UpdateCullFace();
+    tri_dtest = (gSP.geometryMode & G_ZBUFFER) ? 1 : 0;
+    if (gDP.otherMode.cycleType <= G_CYC_2CYCLE) {
+        tri_dfunc = gDP.otherMode.depthCompare ? (gDP.otherMode.depthMode == ZMODE_DEC ? GL_LEQUAL : GL_LESS) : GL_ALWAYS;
+        tri_dmask = gDP.otherMode.depthUpdate;
+    } else { tri_dfunc = GL_ALWAYS; tri_dmask = 0; }
+    if (gDP.changed & (CHANGED_RENDERMODE | CHANGED_CYCLETYPE)) blend_mode();
+    if (((gSP.changed & CHANGED_TEXTURE) || (gDP.changed & (CHANGED_TILE | CHANGED_TMEM))) && tex_tile >= 0) {
+        TextureCache_Update(tex_tile);
+    }
+    gDP.changed &= CHANGED_TILE | CHANGED_TMEM;
+    gSP.changed &= CHANGED_TEXTURE | CHANGED_MATRIX;
+}
+static void colours_now(void)
+{
+    prim_c[0] = gDP.primColor.r; prim_c[1] = gDP.primColor.g; prim_c[2] = gDP.primColor.b; prim_c[3] = gDP.primColor.a;
+    env_c[0] = gDP.envColor.r; env_c[1] = gDP.envColor.g; env_c[2] = gDP.envColor.b; env_c[3] = gDP.envColor.a;
+    prim_lod = gDP.primColor.l;
+}
+static inline int textured_now(void)
+{
+    return tex_tile >= 0 && cache.current[tex_tile] && gSP.textureTile[tex_tile];
+}
+
+/* ---------------- drawing ---------------- */
+void OGL_AddTriangle(int v0, int v1, int v2)
+{
+    OGL.triangles.elements[OGL.triangles.num++] = v0;
+    OGL.triangles.elements[OGL.triangles.num++] = v1;
+    OGL.triangles.elements[OGL.triangles.num++] = v2;
+}
+
+void OGL_DrawTriangles()
+{
+    if (OGL.renderingToTexture && config.ignoreOffscreenRendering) { OGL.triangles.num = 0; return; }
+    if (OGL.triangles.num == 0) return;
+    if (!gl_ready) { OGL.triangles.num = 0; __indexmap_clear(); return; }
+    uint32_t t0 = n64_usec();
+    if (gSP.changed || gDP.changed) { uint32_t ts = n64_usec(); OGL_UpdateStates(); nano_gl_us_state += n64_usec() - ts; }
+    if (tri_skip) goto done;
+    {
+        colours_now();
+        int textured = textured_now();
+        CachedTexture *ct = textured ? cache.current[tex_tile] : 0;
+        gDPTile *tt = textured ? gSP.textureTile[tex_tile] : 0;
+        float ss = 0, st = 0, os = 0, ot = 0, cs = 0, ctt = 0;
+        if (textured) {
+            ss = gSP.texture.scales * ct->shiftScaleS; st = gSP.texture.scalet * ct->shiftScaleT;
+            os = ct->offsetS - tt->fuls; ot = ct->offsetT - tt->fult;
+            cs = ct->scaleS; ctt = ct->scaleT;
+        }
+        if (++stamp_gen == 0) { memset(stamp, 0, sizeof stamp); stamp_gen = 1; }
+        int n = 0, ni = 0;
+        static float shade[VERTBUFF_SIZE][4];
+        for (int i = 0; i + 2 < OGL.triangles.num; i += 3) {
+            const GLubyte *e = &OGL.triangles.elements[i];
+            const SPVertex *a = &OGL.triangles.vertices[e[0]], *b = &OGL.triangles.vertices[e[1]], *c = &OGL.triangles.vertices[e[2]];
+            if (a->clip & b->clip & c->clip) continue;       /* wholly outside one frustum side */
+            for (int j = 0; j < 3; ++j) {
+                unsigned v = e[j];
+                if (stamp[v] != stamp_gen) {
+                    stamp[v] = stamp_gen; remap[v] = (uint8_t)n;
+                    const SPVertex *s = &OGL.triangles.vertices[v];
+                    NV *o = &nv[n];
+                    o->x = s->x; o->y = s->y; o->z = s->z; o->w = s->w;
+                    if (textured) { o->u = (s->s * ss + os) * cs; o->v = (s->t * st + ot) * ctt; }
+                    else o->u = o->v = 0;
+                    shade[n][0] = s->r; shade[n][1] = s->g; shade[n][2] = s->b; shade[n][3] = s->a;
+                    ++n;
+                }
+                nidx[ni++] = remap[v];
+            }
+        }
+        if (ni) {
+            if (textured) ++nano_gl_probe[5];
+            int p = fold_all(&shade[0][0], 4, n, nv, textured);
+            use_prog(p, tex_tile);
+            set_arrays(nv); gs.arr = 0;   /* client arrays are re-read each draw */
+            tri_viewport();
+            set_cull(tri_cull, tri_cullmode);
+            set_depth(tri_dtest, tri_dfunc, tri_dmask);
+            set_blend(tri_blend, tri_sf, tri_df);
+            uint32_t td = n64_usec();
+            glDrawElements(GL_TRIANGLES, ni, GL_UNSIGNED_BYTE, nidx);
+            nano_gl_us_draw += n64_usec() - td;
+            ++frame_draws; ++nano_gl_draws; nano_gl_tris += (unsigned)ni / 3u;
+        }
+    }
+done:
+    OGL.triangles.num = 0;
+    __indexmap_clear();
+    n64_us_rdp += n64_usec() - t0;
+}
+
+void OGL_DrawLine(int v0, int v1, float width)
+{
+    (void)v0; (void)v1; (void)width;   /* lines are rare (debug, some F3DEX2 games): skipped */
+}
+
+static void rect_xy(NV *r, float ulx, float uly, float lrx, float lry, float z)
+{
+    float x0 = ulx * (2.0f * VI.rwidth) - 1.0f, y0 = uly * (-2.0f * VI.rheight) + 1.0f;
+    float x1 = lrx * (2.0f * VI.rwidth) - 1.0f, y1 = lry * (-2.0f * VI.rheight) + 1.0f;
+    r[0].x = x0; r[0].y = y0; r[1].x = x1; r[1].y = y0; r[2].x = x0; r[2].y = y1; r[3].x = x1; r[3].y = y1;
+    for (int i = 0; i < 4; ++i) { r[i].z = z; r[i].w = 1.0f; }
+}
+static void rect_state(int depth_test)
+{
+    set_viewport(config.framebuffer.xpos, config.framebuffer.ypos, config.framebuffer.width, config.framebuffer.height);
+    set_cull(0, 0);
+    set_depth(depth_test, tri_dfunc, tri_dmask);
+    set_blend(tri_blend, tri_sf, tri_df);
+}
+static NV rv[4];
+
+void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
+{
+    if (OGL.renderingToTexture && config.ignoreOffscreenRendering) return;
+    if (!gl_ready) return;
+    uint32_t t0 = n64_usec();
+    if (gSP.changed || gDP.changed) OGL_UpdateStates();
+    colours_now();
+    rect_xy(rv, (float)ulx, (float)uly, (float)(lrx + 1), (float)(lry + 1), gSP.viewport.nearz);
+    float shade[4] = { color[0], color[1], color[2], color[3] };
+    if (gDP.otherMode.cycleType == G_CYC_FILL) {
+        uint8_t c[4] = { u8c(color[0]), u8c(color[1]), u8c(color[2]), 255 };
+        for (int i = 0; i < 4; ++i) memcpy(rv[i].c, c, 4);
+        use_prog(P_C, 0);
+    } else {
+        float k[4], cc[4];
+        fold(shade, k, cc);
+        uint8_t c[4] = { u8c(k[0] + cc[0]), u8c(k[1] + cc[1]), u8c(k[2] + cc[2]), u8c(k[3] + cc[3]) };
+        for (int i = 0; i < 4; ++i) memcpy(rv[i].c, c, 4);
+        use_prog(P_C, 0);
+    }
+    for (int i = 0; i < 4; ++i) rv[i].u = rv[i].v = 0;
+    set_arrays(rv); gs.arr = 0;
+    rect_state(tri_dtest && gDP.otherMode.cycleType <= G_CYC_2CYCLE);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    ++frame_draws; ++nano_gl_draws;
+    n64_us_rdp += n64_usec() - t0;
+}
+
+void OGL_DrawTexturedRect(float ulx, float uly, float lrx, float lry, float uls, float ult, float lrs, float lrt, bool flip)
+{
+    if (OGL.renderingToTexture && config.ignoreOffscreenRendering) return;
+    if (!gl_ready) return;
+    uint32_t t0 = n64_usec();
+    if (gSP.changed || gDP.changed) OGL_UpdateStates();
+    colours_now();
+    float z = (gDP.otherMode.depthSource == G_ZS_PRIM) ? gDP.primDepth.z : gSP.viewport.nearz;
+    rect_xy(rv, ulx, uly, lrx, lry, z);
+    int textured = textured_now();
+    if (textured) ++nano_gl_probe[5];
+    float s0 = 0, t0f = 0, s3 = 0, t3 = 0;
+    if (textured) {
+        int u = tex_tile;
+        CachedTexture *ct = cache.current[u];
+        gDPTile *tt = gSP.textureTile[u];
+        s0 = uls * ct->shiftScaleS - tt->fuls; t0f = ult * ct->shiftScaleT - tt->fult;
+        s3 = (lrs + 1.0f) * ct->shiftScaleS - tt->fuls; t3 = (lrt + 1.0f) * ct->shiftScaleT - tt->fult;
+        if (ct->maskS && !ct->mirrorS && fmodf(s0, (float)ct->width) == 0.0f) { s3 -= s0; s0 = 0.0f; }
+        if (ct->maskT && !ct->mirrorT && fmodf(t0f, (float)ct->height) == 0.0f) { t3 -= t0f; t0f = 0.0f; }
+        glActiveTexture(GL_TEXTURE0 + u);
+        if (s0 >= 0.0f && s3 <= (float)ct->width) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        if (t0f >= 0.0f && t3 <= (float)ct->height) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (gDP.otherMode.cycleType == G_CYC_COPY && !config.texture.forceBilinear) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        }
+        s0 *= ct->scaleS; s3 *= ct->scaleS; t0f *= ct->scaleT; t3 *= ct->scaleT;
+    }
+    rv[0].u = s0; rv[0].v = t0f; rv[3].u = s3; rv[3].v = t3;
+    if (flip) { rv[1].u = s0; rv[1].v = t3; rv[2].u = s3; rv[2].v = t0f; }
+    else { rv[1].u = s3; rv[1].v = t0f; rv[2].u = s0; rv[2].v = t3; }
+    static const float black[4 * 4] = { 0 };
+    int p = fold_all(black, 4, 4, rv, textured);
+    use_prog(p, tex_tile);
+    set_arrays(rv); gs.arr = 0;
+    rect_state(tri_dtest && gDP.otherMode.cycleType <= G_CYC_2CYCLE);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    ++frame_draws; ++nano_gl_draws;
+    n64_us_rdp += n64_usec() - t0;
+}
+
+/* glClear works only before the first draw of a GL frame; later clears are drawn */
+void OGL_ClearDepthBuffer()
+{
+    if (OGL.renderingToTexture && config.ignoreOffscreenRendering) return;
+    if (!gl_ready) return;
+    if (!frame_draws) {
+        set_depth(gs.dtest == 1, gs.dfunc, 1);
+        glClearDepthf(1.0f);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        return;
+    }
+    /* far-plane quad that writes depth and keeps the colour */
+    rect_xy(rv, 0, 0, (float)VI.width, (float)VI.height, 1.0f);
+    for (int i = 0; i < 4; ++i) { memset(rv[i].c, 0, 4); rv[i].u = rv[i].v = 0; }
+    use_prog(P_C, 0);
+    set_arrays(rv); gs.arr = 0;
+    set_viewport(config.framebuffer.xpos, config.framebuffer.ypos, config.framebuffer.width, config.framebuffer.height);
+    set_cull(0, 0);
+    set_depth(1, GL_ALWAYS, 1);
+    set_blend(1, GL_ZERO, GL_ONE);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    ++frame_draws;
+}
+
+void OGL_ClearColorBuffer(float *color)
+{
+    if (OGL.renderingToTexture && config.ignoreOffscreenRendering) return;
+    if (!gl_ready) return;
+    if (!frame_draws) {
+        glClearColor(color[0], color[1], color[2], 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        return;
+    }
+    rect_xy(rv, 0, 0, (float)VI.width, (float)VI.height, 0.0f);
+    uint8_t c[4] = { u8c(color[0]), u8c(color[1]), u8c(color[2]), 255 };
+    for (int i = 0; i < 4; ++i) { memcpy(rv[i].c, c, 4); rv[i].u = rv[i].v = 0; }
+    use_prog(P_C, 0);
+    set_arrays(rv); gs.arr = 0;
+    set_viewport(config.framebuffer.xpos, config.framebuffer.ypos, config.framebuffer.width, config.framebuffer.height);
+    set_cull(0, 0);
+    set_depth(0, GL_ALWAYS, 0);
+    set_blend(0, 0, 0);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    ++frame_draws;
+}
+
+/* ---------------- frames ---------------- */
+static inline uint16_t to565(uint32_t v) { return (uint16_t)(((v >> 8) & 0xf800) | ((v >> 5) & 0x7e0) | ((v >> 3) & 0x1f)); }
+static uint8_t row_rgba[320 * 4];
+static GLuint sweep_tex;   /* see OGL_SwapBuffers */
+/* invalidate D-cache lines of a cached alias range (32-byte lines; read-only use, so no dirty data is lost) */
+static void dcache_drop(const void *p, uintptr_t bytes)
+{
+    for (uintptr_t l = (uintptr_t)p & ~(uintptr_t)31; l < (uintptr_t)p + bytes; l += 32u) __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" : : "r"(l) : "memory");
+    __asm__ volatile("dsb" : : : "memory");
+}
+
+/* End the GL frame (synchronously) and copy it into the app's picture */
+void OGL_SwapBuffers()
+{
+    if (!gl_ready || !frame_draws) return;
+    /* Two read-back pixels end the frame and identify the target: qbuf(0) (queued EGL) or
+     * the app's lcd_back (not queued). A match on both lets the copy read the target directly
+     * (one pass) instead of 240 row reads through the rotation in glReadPixels. */
+    uint8_t p0[4] = { 0 }, p1[4] = { 0 };
+    unsigned sx = 40u + (nano_gl_frames * 37u) % 240u, sy = 30u + (nano_gl_frames * 53u) % 180u;
+    uint32_t tw = n64_usec();
+    (void)glGetError();
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p0);
+    { unsigned w = n64_usec() - tw; nano_gl_us_wait += w; if (w > nano_gl_wait_max) nano_gl_wait_max = w; } tw = n64_usec();
+    GLenum rerr = glGetError();
+    int read_bad = rerr != GL_NO_ERROR;
+    if (read_bad) { if (!nano_gl_bad[0]++) nano_gl_bad[1] = nano_gl_frames; nano_gl_bad[2] = ((unsigned)VI.width << 16) | (VI.height & 0xffffu); nano_gl_bad[6] = ((unsigned)gs.vp[2] << 16) | (gs.vp[3] & 0xffffu); }
+    nano_gl_bad[3] = gl2_egl_recoveries(); nano_gl_bad[4] = (unsigned)gl2_egl_last_rc; nano_gl_bad[5] = (unsigned)gl2_egl_last_site;
+#ifdef N64_GL_FAILTEST
+    if (nano_gl_frames >= N64_GL_FAILTEST) nano_gl_failed = 3;
+#endif
+    /* Give up on the GPU only for lasting trouble: 8 recoveries within 600 GL frames (an
+     * occasional slow frame that times out is recovered and does not count up for ever), or
+     * readbacks failing for 20 frames and 2 s in a row. */
+    if ((nano_gl_frames - rec_frame) >= 600u) { rec_frame = nano_gl_frames; rec_base = gl2_egl_recoveries(); }
+    if (gl2_egl_recoveries() - rec_base >= 8u) nano_gl_failed = 2;
+    if (read_bad) {   /* no picture this frame: keep the last one */
+        if (!bad_frames) bad_since = n64_usec();
+        if (++bad_frames > nano_gl_bad[7]) nano_gl_bad[7] = bad_frames;
+        if (bad_frames >= 20u && n64_usec() - bad_since >= 2000000u) nano_gl_failed = 1;
+        frame_draws = 0; ++nano_gl_frames;
+        return;
+    }
+    bad_frames = 0;
+    glReadPixels((GLint)sx, (GLint)sy, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p1);
+    direct_target = 0;
+    for (int k = 0; k < 2 && !direct_target; ++k) {
+        int i = k ? 1 - tgt_kind : tgt_kind;
+        uint32_t *t = i ? (lcd_back_fn ? lcd_back_fn() : 0) : qbuf0();
+        if (t && px_match(t[0 * 240 + 0], p0) && px_match(t[sx * 240 + sy], p1)) { direct_target = t; tgt_kind = i; }
+    }
+    if (direct_target) {
+        /* landscape target: logical (x, y), bottom-left origin, is target[x * 240 + y].
+         * The GPU arena is uncached (strongly ordered) for the CPU: one bus read per pixel
+         * took 19.6 ms on the device. Read it through the cached alias instead (lines
+         * invalidated before, and dropped after, so nothing stale stays). */
+        const uint32_t *src = direct_target;
+        const uintptr_t t = (uintptr_t)direct_target, bytes = 320u * 240u * 4u;
+        int alias = n64_gpu_alias && t >= 0x08a00000u && t + bytes <= 0x0a000000u;
+        if (alias) { src = (const uint32_t *)(t + n64_gpu_alias); dcache_drop(src, bytes); }
+        /* 16 columns at a time: 16 sequential source streams, one destination line per row */
+        for (unsigned x0 = 0; x0 < 320; x0 += 16) {
+            const uint32_t *s = src + x0 * 240;
+            uint16_t *d = n64_picture + 239 * 320 + x0;
+            for (unsigned y = 0; y < 240; ++y, d -= 320)
+                for (unsigned k = 0; k < 16; ++k) d[k] = to565(s[k * 240 + y]);
+        }
+        if (alias) dcache_drop(src, bytes);
+    } else {
+        ++nano_gl_soft;
+        for (unsigned y = 0; y < 240; ++y) {
+            glReadPixels(0, (GLint)y, 320, 1, GL_RGBA, GL_UNSIGNED_BYTE, row_rgba);
+            uint16_t *d = n64_picture + (239 - y) * 320;
+            for (unsigned x = 0; x < 320; ++x) {
+                const uint8_t *p = row_rgba + x * 4;
+                d[x] = (uint16_t)(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
+            }
+        }
+    }
+    /* The frame has ended and the GPU is idle: let the runtime see that. Texture storage
+     * freed while a frame could still sample it ("retired") and the per-texture GPU marks are
+     * dropped only when a texture is defined while the GPU is idle, and gles2n64 uploads
+     * mid-frame, so they piled up until every upload failed (Mario Kart 64: white menus, bare
+     * races). A tiny upload here does it; then unit 0 gets its texture back. */
+    if (sweep_tex) {
+        static const uint8_t px[8 * 8 * 4] = { 0 };
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, sweep_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        glBindTexture(GL_TEXTURE_2D, cache.current[0] ? cache.current[0]->glName : 0);
+        (void)glGetError();
+    }
+    frame_draws = 0;
+    nano_gl_us_copy += n64_usec() - tw;
+    nano_gl_tex_loads = cache.misses;
+    ++n64_pictures; ++nano_gl_frames;
+}
+
+void OGL_UpdateFrameTime() {}
+void OGL_ReadScreen(void *dest, int *width, int *height) { (void)dest; *width = 0; *height = 0; }
+int OGL_CheckError() { return 0; }
+int OGL_IsExtSupported(const char *e) { (void)e; return 0; }
+void OGL_ResizeWindow(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
+void OGL_Stop() {}
+
+/* ---------------- start-up ---------------- */
+static const char vs_src[] =
+    "attribute vec4 aPosition;\n"
+    "attribute vec4 aColor;\n"
+    "attribute vec2 aTexCoord;\n"
+    "varying vec4 vColor;\n"
+    "varying vec2 vTexCoord;\n"
+    "void main(void) {\n"
+    "    gl_Position = aPosition;\n"
+    "    vColor = aColor;\n"
+    "    vTexCoord = aTexCoord;\n"
+    "}\n";
+static const char fs_c[] =
+    "precision mediump float;\n"
+    "varying vec4 vColor;\n"
+    "void main(void) {\n"
+    "    gl_FragColor = vColor;\n"
+    "}\n";
+static const char fs_tc[] =
+    "precision mediump float;\n"
+    "uniform sampler2D uTex;\n"
+    "varying vec4 vColor;\n"
+    "varying vec2 vTexCoord;\n"
+    "void main(void) {\n"
+    "    gl_FragColor = texture2D(uTex, vTexCoord) * vColor;\n"
+    "}\n";
+static const char fs_trgb[] =
+    "precision mediump float;\n"
+    "uniform sampler2D uTex;\n"
+    "varying vec4 vColor;\n"
+    "varying vec2 vTexCoord;\n"
+    "void main(void) {\n"
+    "    vec4 t = texture2D(uTex, vTexCoord);\n"
+    "    gl_FragColor = vec4(t.rgb * vColor.rgb, vColor.a);\n"
+    "}\n";
+static const char fs_ta[] =
+    "precision mediump float;\n"
+    "uniform sampler2D uTex;\n"
+    "varying vec4 vColor;\n"
+    "varying vec2 vTexCoord;\n"
+    "void main(void) {\n"
+    "    vec4 t = texture2D(uTex, vTexCoord);\n"
+    "    gl_FragColor = vec4(vColor.rgb, t.a * vColor.a);\n"
+    "}\n";
+
+static GLuint shader(GLenum type, const char *src)
+{
+    GLuint s = glCreateShader(type);
+    if (!s) return 0;
+    glShaderSource(s, 1, &src, NULL);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) { glDeleteShader(s); return 0; }
+    return s;
+}
+static int make_prog(int idx, GLuint vs, const char *fs_src)
+{
+    GLuint fs = shader(GL_FRAGMENT_SHADER, fs_src);
+    if (!fs) return 0;
+    GLuint p = glCreateProgram();
+    if (!p) return 0;
+    glAttachShader(p, vs);
+    glAttachShader(p, fs);
+    glBindAttribLocation(p, 0, "aPosition");
+    glBindAttribLocation(p, 1, "aColor");
+    glBindAttribLocation(p, 2, "aTexCoord");
+    glLinkProgram(p);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) { glDeleteProgram(p); return 0; }
+    glUseProgram(p);
+    GLint loc = glGetUniformLocation(p, "uTex");
+    if (loc >= 0) glUniform1i(loc, 0);
+    prog_sampler[idx] = loc; prog_unit[idx] = 0;
+    prog[idx] = p; prog_ok[idx] = 1;
+    return 1;
+}
+
+static int egl_up(void)
+{
+    gl2_egl_set_orientation(1);
+    dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (!dpy || !eglInitialize(dpy, 0, 0)) return -1;
+    const EGLint cfg_attr[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+        EGL_DEPTH_SIZE, 16, EGL_NONE };
+    EGLConfig cfg; EGLint ncfg = 0;
+    if (!eglChooseConfig(dpy, cfg_attr, &cfg, 1, &ncfg) || ncfg < 1) return -2;
+    sfc = eglCreateWindowSurface(dpy, cfg, (EGLNativeWindowType)0, 0);
+    if (sfc == EGL_NO_SURFACE) return -3;
+    const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctx_attr);
+    if (ctx == EGL_NO_CONTEXT) return -4;
+    if (!eglMakeCurrent(dpy, sfc, sfc, ctx)) return -5;
+    return 0;
+}
+
+/* Where the window frame lands: the queued buffer after the texture arena,
+ * else the LCD back buffer. Found by clearing to a marker and reading it. */
+#ifndef GL2_TEXTURE_ARENA_BYTES
+#define GL2_TEXTURE_ARENA_BYTES (GL2_MAX_TEXTURES * GL2_TEXTURE_SLOT_BYTES)
+#endif
+static uint32_t *qbuf0(void)
+{
+    return (uint32_t *)(((uintptr_t)0x08a00000u + (uintptr_t)GL2_TEXTURE_ARENA_BYTES + 0x7ffffu) & ~(uintptr_t)0x7ffffu);
+}
+static void find_target(void)
+{
+    glClearColor(0x12 / 255.0f, 0x34 / 255.0f, 0x56 / 255.0f, 1.0f);
+    glClearDepthf(1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    uint8_t px[4] = { 0, 0, 0, 0 };
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    direct_target = 0;
+    nano_gl_diag[0] = (uint32_t)px[0] << 24 | (uint32_t)px[1] << 16 | (uint32_t)px[2] << 8 | px[3];
+    if (px[0] != 0x12 || px[1] != 0x34 || px[2] != 0x56) return;   /* reading fails: no frame */
+    uint32_t *cand[2] = { qbuf0(), lcd_back_fn ? lcd_back_fn() : 0 };
+    nano_gl_diag[1] = cand[0][0]; nano_gl_diag[2] = cand[1] ? cand[1][0] : 0;
+    for (int i = 0; i < 2; ++i) {
+        uint32_t *t = cand[i];
+        if (!t) continue;
+        if ((t[0] & 0xffffffu) == 0x123456u && (t[239 * 240 + 239] & 0xffffffu) == 0x123456u &&
+            (t[100 * 240 + 17] & 0xffffffu) == 0x123456u) { direct_target = t; return; }
+    }
+}
+
+extern "C" int nano_gl_open(u8 *rdram, u8 *dmem, u8 *imem, u32 **regs, u8 *header, uint32_t *(*lcd_back)(void))
+{
+    RDRAM = rdram; DMEM = dmem; IMEM = imem;
+    u32 **r = (u32 **)&REG;
+    for (unsigned i = 0; i < sizeof(N64Regs) / sizeof(u32 *); ++i) r[i] = regs[i];
+    CheckInterrupts = no_check_interrupts;   /* the core raises DP_INT after the task */
+    lcd_back_fn = lcd_back;
+    Config_LoadConfig();
+    Config_LoadRomConfig(header);
+
+    gl_ready = 0;
+    int rc = egl_up();
+    if (rc) return rc;
+    if (!npot_scratch) npot_scratch = malloc(256 * 256 * 4);
+    if (npot_scratch) gl2std_texture_npot_scratch(npot_scratch, 256 * 256 * 4);
+    GLuint vs = shader(GL_VERTEX_SHADER, vs_src);
+    if (!vs) return -10;
+    memset(prog_ok, 0, sizeof prog_ok);
+    if (!make_prog(P_C, vs, fs_c)) return -11;
+    if (!make_prog(P_TC, vs, fs_tc)) return -12;
+    make_prog(P_TRGB, vs, fs_trgb);
+    make_prog(P_TA, vs, fs_ta);
+    gs_forget();
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glEnableVertexAttribArray(2);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE); gs.cull = 0;
+    glDisable(GL_BLEND); gs.blend = 0;
+    glDisable(GL_DEPTH_TEST); gs.dtest = 0;
+    glDepthMask(GL_TRUE); gs.dmask = 1;
+    find_target();
+    gs_forget();
+    rec_base = gl2_egl_recoveries(); rec_frame = nano_gl_frames;
+    gl2_egl_stats(&nano_gl_diag[3], &nano_gl_diag[4], &nano_gl_diag[5]);
+    nano_gl_diag[6] = (uint32_t)gl2_egl_last_rc; nano_gl_diag[7] = (uint32_t)gl2_egl_last_site;
+    nano_gl_diag[8] = glGetError();
+
+    /* OGL_Start + RomOpen */
+    memset(OGL.triangles.vertices, 0, sizeof OGL.triangles.vertices);
+    memset(OGL.triangles.elements, 0, sizeof OGL.triangles.elements);
+    OGL.triangles.num = 0;
+    OGL.renderState = RS_NONE;
+    OGL.renderingToTexture = false;
+    OGL.screenUpdate = false;
+    OGL.scaleX = OGL.scaleY = 1.0f;
+    TextureCache_Init();
+    __indexmap_init();
+    RSP_Init();
+    RDRAMSize = n64_ram_bytes;
+    OGL.frame_vsync = 0; OGL.frame_dl = 0; OGL.frame_prevdl = -1; OGL.mustRenderDlist = false;
+    tri_blend = 0; tri_dtest = 0; tri_dfunc = GL_ALWAYS; tri_dmask = 0; tri_cull = 0; tri_skip = 0;
+    dec_cycle = 99;
+    frame_draws = 0;
+    sweep_tex = 0; glGenTextures(1, &sweep_tex); if (glGetError() != GL_NO_ERROR) sweep_tex = 0;
+    gl_ready = 1;
+    return direct_target ? 1 : 2;
+}
+
+/* one graphics task (HLE) */
+extern "C" void nano_gl_dlist(void)
+{
+    OGL.frame_dl++;
+    RSP_ProcessDList();
+    OGL.mustRenderDlist = true;
+}
+
+/* a VI: show the frame the display lists drew since the last one */
+extern "C" void nano_gl_vi(void)
+{
+    if (OGL.frame_prevdl == OGL.frame_dl) return;
+    OGL.frame_prevdl = OGL.frame_dl;
+    if (OGL.frame_dl > 0) OGL.frame_vsync++;
+    if (OGL.mustRenderDlist) {
+        OGL.screenUpdate = true;
+        VI_UpdateScreen();
+        OGL.mustRenderDlist = false;
+    }
+}
+
+extern "C" int nano_gl_direct(void) { return direct_target != 0 ? 1 + tgt_kind : 0; }
