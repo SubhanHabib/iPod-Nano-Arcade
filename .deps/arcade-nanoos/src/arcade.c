@@ -329,12 +329,15 @@ static void home(void) {
     char t[48], n[24]; count_text(ngames, "game", "games", n); upper(t, "Consoles \x01 "); strcat(t, n);
     for (char *p = t; *p; ++p) if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 32);
     label(y, t); y += 18;
+    int k = 0;
     for (int i = 0; i <= NCON; ++i) {
-        int col = i & 1, x0 = col ? 124 : 10, x1 = col ? 230 : 117;
+        if (i > 0 && CON_HIDDEN(i - 1)) continue;
+        int col = k & 1, x0 = col ? 124 : 10, x1 = col ? 230 : 117;
         con_card(ID_CON + i, i - 1, x0, y, x1, y + 62);
         if (col) y += 69;
+        ++k;
     }
-    if (NCON & 1) {} else y += 69;
+    if (k & 1) y += 69;
     if (disk_diag[0]) { if (drawing) text_c(&F10, 120, y + 2, disk_diag, GREY, 0); y += 20; }
     content_h[S_HOME] = y + s + 4 - 44;
     noclip();
