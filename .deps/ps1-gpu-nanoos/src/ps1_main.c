@@ -509,7 +509,9 @@ int nano_example_main(const struct nanoos_api *api) {
         next += period;
         int32_t slack = (int32_t)(next - A->usec());
         if (slack > 0) { uint32_t i0 = A->usec(); while ((int32_t)(next - A->usec()) > 0) { A->lcd_service(); nano_app_audio_service(); } idle_sum += A->usec() - i0; }
-        else { ++late; if (slack < -(int32_t)(4 * period)) next = A->usec(); }
+        /* far behind: keep 4 frames of debt instead of starting over, so cheap frames
+           (a game waiting for the next vblank) catch up rather than idle while the game runs slow */
+        else { ++late; if (slack < -(int32_t)(4 * period)) next = A->usec() - 4u * period; }
         ps1_core_behind(slack < 0);
         if (gk.debug) { uint32_t now = A->usec();
           if (now - r_last >= 1000000u) { unsigned k = rn & 15u; r_last = now; r_t[k] = now; r_b[k] = blits; r_f[k] = frames; r_i[k] = idle_sum; r_e[k] = emu_sum; ps1_core_prof(r_p[k]); ++rn; } }
@@ -548,7 +550,7 @@ int nano_example_main(const struct nanoos_api *api) {
         q = sl[1]; S(q, "ms/frame  emu "); MS(q, emu_sum / f); S(q, "  max "); MS(q, emu_max); *q = 0;
         q = sl[2]; S(q, " gpu draw "); MS(q, pf[0] / f); S(q, "  chain "); MS(q, pf[1] / f); *q = 0;
         q = sl[3]; S(q, " sound "); MS(q, pf[2] / f); S(q, "  cd "); MS(q, pf[3] / f); S(q, "  gpuw "); MS(q, pf[4] / f); *q = 0;
-        q = sl[4]; S(q, " cpu+rest "); { uint32_t g = (pf[0] + pf[1] + pf[2] + pf[3] + pf[4]) / f, e = emu_sum / f; MS(q, e > g ? e - g : 0u); } *q = 0;
+        q = sl[4]; S(q, " cpu+rest "); { uint32_t g = (pf[1] + pf[2] + pf[3] + pf[4]) / f, e = emu_sum / f;   /* draw runs inside chain and gpuw */ MS(q, e > g ? e - g : 0u); } *q = 0;
         { uint32_t bl = blits ? blits : 1u, bp = blits_p ? blits_p : 1u, bw = blits > blits_p ? blits - blits_p : 1u;
           q = sl[5]; S(q, " screen "); MS(q, blit_sum / bl); S(q, " pixels L "); MS(q, copy_sum / bw); S(q, " P "); MS(q, copy_p_sum / bp);
           S(q, " wait "); MS(q, wait_sum / bl); S(q, " late "); D(q, late); *q = 0; }
@@ -569,7 +571,7 @@ int nano_example_main(const struct nanoos_api *api) {
             uint32_t k = rn > 15u ? (rn - 15u) & 15u : 0u, df = frames - (rn ? r_f[k] : 0u), z[6] = {0};
             if (!df) df = 1u;
             for (int i = 0; i < 6; ++i) z[i] = (pf[i] - (rn ? r_p[k][i] : 0u)) / df;
-            uint32_t e = (emu_sum - (rn ? r_e[k] : 0u)) / df, g = z[0] + z[1] + z[2] + z[3] + z[4];
+            uint32_t e = (emu_sum - (rn ? r_e[k] : 0u)) / df, g = z[1] + z[2] + z[3] + z[4];   /* z[0] (draw) is inside z[1] and z[4] */
             q = sl[9]; S(q, "race draw "); MS(q, z[0]); S(q, " chain "); MS(q, z[1]); S(q, " snd "); MS(q, z[2]);
             S(q, " gw "); MS(q, z[4]); S(q, " cpu "); MS(q, e > g ? e - g : 0u); *q = 0;
         }
