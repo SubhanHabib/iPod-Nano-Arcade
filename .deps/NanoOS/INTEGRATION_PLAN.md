@@ -163,7 +163,7 @@ Prints the exact on-device file table:
 
 ---
 
-## 5. Coordination Contract Between Claude (Drivers) & Codex (ViceNano M8)
+## 5. Coordination Contract Between NanoOS (Drivers) & ViceNano M8
 
 `build_payload.py` integrates both parallel workstreams without mutating either team's tracked source files:
 
@@ -172,8 +172,8 @@ Prints the exact on-device file table:
    - `m8_app_tick(unsigned keys)`: Invoked every main-loop pass while `scene == 1`. Maps `BUTTON_LEFT`/`BUTTON_RIGHT` (`Vol-`/`Vol+`) to cycle `mode` (`0` = Title, `1` = MBX Triangle, `2` = MBX Texture Test, `3` = MBX 3D World Preview).
    - `m8_app_exit()`: Invoked when `BUTTON_HOME` exits `scene == 1` back to the NanoOS launcher. Calls `NanoExit()`, destroying uploaded MBX textures and restoring saved MBX MMU/render-target registers (`0x3b001000..0x3b001020`, `0x3b000654..0x3b000660`).
 2. **MBX GPU Driver Contract (`nanoos/src/mbx.h` <-> `ViceNano/m8/nanoos_gpu_mbx.cpp`):**
-   - Claude's `nanoos/src/mbx.c` provides `mbx_init()` (programs 8 x 4 MB GPU MMU page tables mapping GPU VA `0..32 MB` to physical `0x08000000..0x09FFFFFF`), `mbx_begin()`, `mbx_submit()`, `mbx_render()`, and `mbx_wait_done()`.
-   - Codex's `ViceNano/m8/nanoos_gpu_mbx.cpp` implements `M8_GPU_ABI_VERSION 2` (`m8_gpu_init`, `m8_gpu_begin`, `m8_gpu_triangle`, `m8_gpu_texture_create`, `m8_gpu_texture_destroy`, `m8_gpu_textured_triangle`, `m8_gpu_end`, `m8_gpu_shutdown`) on top of `mbx.c`, twiddling RGB565/ARGB4444 textures in Morton order and rendering into a 4 KB-aligned 240x432 target buffer.
+   - NanoOS's `nanoos/src/mbx.c` provides `mbx_init()` (programs 8 x 4 MB GPU MMU page tables mapping GPU VA `0..32 MB` to physical `0x08000000..0x09FFFFFF`), `mbx_begin()`, `mbx_submit()`, `mbx_render()`, and `mbx_wait_done()`.
+   - ViceNano's `ViceNano/m8/nanoos_gpu_mbx.cpp` implements `M8_GPU_ABI_VERSION 2` (`m8_gpu_init`, `m8_gpu_begin`, `m8_gpu_triangle`, `m8_gpu_texture_create`, `m8_gpu_texture_destroy`, `m8_gpu_textured_triangle`, `m8_gpu_end`, `m8_gpu_shutdown`) on top of `mbx.c`, twiddling RGB565/ARGB4444 textures in Morton order and rendering into a 4 KB-aligned 240x432 target buffer.
 3. **Symbol Namespace Isolation:**
    - `nanoos/src/buttons.c` defines `struct buttons_info buttons;`, while `ViceNano/m8/input.cpp` defines a static/global `buttons` touch table. `build_payload.py` compiles `m8/input.cpp` with `-Dbuttons=m8_touch_buttons` so both link cleanly into a single `kernel.elf` with zero symbol collisions.
 4. **Remaining Hardware Interfaces for Full-Game M9:**

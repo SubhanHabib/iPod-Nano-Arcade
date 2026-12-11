@@ -9,7 +9,6 @@ check the C against known output, and being a second implementation
 rather than a copy of the first is the point.
 """
 import sys
-sys.path.insert(0,'/home/claude/chd')
 from mapdec import Bits
 
 def bflush(bs):

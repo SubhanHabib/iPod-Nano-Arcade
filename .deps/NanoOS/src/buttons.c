@@ -14,7 +14,7 @@
  * Power and Play are "away from the level first read", as Home is.
  * Temperature: regs 0x3c/0x3d, r = reg3d << 2 | reg3c[3:2],
  * r = 500 + 1.25 * C (model formula; unconfirmed on the device, where
- * CLAUDE.md names reg 0x08). No Hold switch on this model. */
+ * older notes name reg 0x08). No Hold switch on this model. */
 #define VOLUME (*(volatile uint32_t *)0x3cf000a4u)
 /* Home search. Device R84 v2 (round 3): 0 good PMU reads of 533, the PMU
  * event line (bank 10 bit 6) low throughout. (GPIO banks 12-14, read 0,

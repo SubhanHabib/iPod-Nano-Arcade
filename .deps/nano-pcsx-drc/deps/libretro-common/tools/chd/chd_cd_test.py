@@ -1,5 +1,4 @@
 import struct,sys,zlib,lzma,subprocess,os
-sys.path.insert(0,'/home/claude/chd')
 from mapdec import Bits, read_tree_rle, decode_one
 
 f_lut=[0]*256; b_lut=[0]*256
