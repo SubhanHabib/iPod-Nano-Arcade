@@ -654,6 +654,8 @@ void psxDma1(u32 adr, u32 bcr, u32 chcr) {
 	}
 	if (size < 0)
 		log_unhandled("mdec: bork\n");
+	/* the decoded image went to RAM: drop any compiled code there */
+	psxCpu->Clear(adr, words);
 	
 	/* define the power of mdec */
 	set_event(PSXINT_MDECOUTDMA, words * MDEC_BIAS + MDEC_DELAY);

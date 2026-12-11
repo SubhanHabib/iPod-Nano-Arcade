@@ -114,6 +114,14 @@ static const char * const drc_no_thread_db[] =
 	"SLUS01414",
 };
 
+/* code is unpacked into RAM with CPU stores (no FlushCache before it runs):
+ * the dynarec must check every store, even with the global nosmccheck speed hack */
+static const char * const drc_smc_strict_db[] =
+{
+	/* Gran Turismo */
+	"SCUS94194", "SCES00984", "SCPS10045",
+};
+
 static const char * const needs_interlace_db[] =
 {
 	/* Worms Pinball */
@@ -142,6 +150,7 @@ hack_db[] =
 	HACK_ENTRY(alt_flip, alt_flip_db),
 	HACK_ENTRY(drc_no_thread, drc_no_thread_db),
 	HACK_ENTRY(needs_interlace, needs_interlace_db),
+	HACK_ENTRY(drc_smc_strict, drc_smc_strict_db),
 };
 
 static const struct
@@ -269,6 +278,8 @@ void Apply_Hacks_Cdrom(void)
 	ndrc_g.hacks_pergame = 0;
 	if (Config.hacks.f1 || Config.hacks.drc_no_thread)
 		ndrc_g.hacks_pergame |= NDHACK_THREAD_FORCE; // force without *_ON -> off
+	if (Config.hacks.drc_smc_strict)
+		ndrc_g.hacks_pergame |= NDHACK_SMC_STRICT;
 	Config.cycle_multiplier_override = 0;
 
 	for (i = 0; i < ARRAY_SIZE(cycle_multiplier_overrides); i++)

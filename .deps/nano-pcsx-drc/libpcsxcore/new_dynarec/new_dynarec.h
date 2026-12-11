@@ -11,6 +11,9 @@
 #define NDHACK_THREAD_FORCE     (1u << 6)
 #define NDHACK_THREAD_FORCE_ON  (1u << 7)
 #define NDHACK_NO_LD_DELAY      (1u << 8)
+// per-game: check every RAM store for self-modifying code, overriding
+// NDHACK_NO_SMC_CHECK and the "nobody runs code from the stack" shortcut
+#define NDHACK_SMC_STRICT       (1u << 9)
 
 struct ndrc_globals
 {
@@ -43,6 +46,11 @@ int  new_dynarec_quick_check_range(unsigned int start, unsigned int end);
 void new_dynarec_invalidate_range(unsigned int start, unsigned int end);
 void new_dynarec_invalidate_all_pages(void);
 void new_dyna_clear_cache(void *start, void *end);
+
+// stale-code guards (see ndrc_check_resume() in new_dynarec.c)
+extern unsigned int ndrc_inv_flag;
+extern unsigned int ndrc_stale_blocks, ndrc_ri_retries;
+void ndrc_check_resume(unsigned int pc);
 
 void new_dyna_start(void *context);
 void new_dyna_start_at(void *context, void *compiled_code);

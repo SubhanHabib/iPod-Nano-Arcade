@@ -236,6 +236,9 @@ FUNCTION(cc_interrupt):
 	add	r1, r0, r10
 	str	r1, [fp, #LO_cycle]		/* PCSX cycles */
 	mov	r10, lr
+	load_varadr_ext r2, ndrc_inv_flag
+	mov	r3, #0
+	str	r3, [r2]
 
 	add	r0, fp, #LO_reg_cop0            /* CP0 */
 	bl	gen_interupt
@@ -249,7 +252,20 @@ FUNCTION(cc_interrupt):
 	tst	r2, r2
 	ldmfdne	sp!, {r4, r5, r6, r7, r8, r9, sl, fp, ip, pc}
 	cmp	r0, r9
+	bne	1f
+	/* same pc: return into the block, unless an event invalidated code
+	   (it may be this block); then look the pc up again */
+	load_varadr_ext r2, ndrc_inv_flag
+	ldr	r2, [r2]
+	tst	r2, r2
 	bxeq	lr
+	b	2f
+1:
+	/* exception: drop a stale block at the resume pc (r9) */
+	mov	r0, r9
+	bl	ndrc_check_resume
+	ldr	r0, [fp, #LO_pcaddr]
+2:
 	ldr     r1, [fp, #LO_hash_table_ptr]
 	bl	ndrc_get_addr_ht
 	bx	r0

@@ -275,11 +275,15 @@ void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 		// already 32-bit size
 		words = bcr;
 
+		u32 madr_top = madr;
 		while (bcr-- && mem > (u32 *)psxRegs.ptrs.psxM) {
 			*mem-- = SWAP32((madr - 4) & 0xffffff);
 			madr -= 4;
 		}
 		*++mem = SWAP32(0xffffff);
+		// the table was written to RAM: drop any compiled code there
+		if (madr_top != madr)
+			psxCpu->Clear(madr + 4, (madr_top - madr) / 4);
 
 		// halted
 		psxRegs.cycle += words;

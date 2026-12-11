@@ -1791,10 +1791,17 @@ static void unlink_jumps_vaddr_range(u_int start, u_int end)
   }
 }
 
+// set whenever a block is invalidated; cc_interrupt clears it before running
+// events and, if it got set, leaves the current block instead of returning
+// into it (an event may have overwritten the code that is running)
+u_int ndrc_inv_flag;
+u_int ndrc_stale_blocks, ndrc_ri_retries;
+
 static void invalidate_block(struct block_info *block)
 {
   u_int i;
 
+  ndrc_inv_flag = 1;
   block->is_dirty = 1;
   unlink_jumps_vaddr_range(block->start, block->start + block->len);
   for (i = 0; i < block->jump_in_cnt; i++)
@@ -1915,6 +1922,42 @@ void ndrc_write_invalidate_one(u_int addr)
 {
   addr &= ~3;
   ndrc_write_invalidate_many(addr, addr + 4);
+}
+
+// Exception entry (cc_interrupt, pc changed): the code at pc is where the
+// game resumes after the handler. If a clean block covering pc no longer
+// matches RAM, some write was missed (no SMC check, or a path that doesn't
+// call psxCpu->Clear): drop it so the resume compiles from current RAM.
+void ndrc_check_resume(u_int pc)
+{
+  u_int start_page = get_page_prev(pc);
+  u_int end_page = get_page(pc);
+  u_int page;
+  int hit = 0;
+
+  if ((pc & 0x1fffffff) >= 0x800000) // RAM only
+    return;
+  for (page = start_page; page <= end_page; page++) {
+    struct block_info *block;
+    for (block = blocks[page]; block != NULL; block = block->next_by_vaddr) {
+      if (pc < block->start)
+        break;
+      if (block->is_dirty || pc >= block->start + block->len || !block->source)
+        continue;
+      if (memcmp(block->source, block->copy, block->len) == 0)
+        continue;
+      if (ndrc_stale_blocks < 16)
+        SysPrintf("ndrc: stale block %08x-%08x at exception, resume pc %08x\n",
+          block->start, block->start + block->len, pc);
+      ndrc_stale_blocks++;
+      invalidate_block(block);
+      hit++;
+    }
+  }
+  if (hit) {
+    do_clear_cache();
+    mini_ht_clear();
+  }
 }
 
 void new_dynarec_invalidate_all_pages(void)
@@ -3620,18 +3663,21 @@ static void do_invstub(struct compile_state *st, int n)
 static void do_store_smc_check(struct compile_state *st, int i,
   const struct regstat *i_regs, u_int reglist, int addr_hr)
 {
-  if (HACK_ENABLED(NDHACK_NO_SMC_CHECK))
+  if (HACK_ENABLED(NDHACK_NO_SMC_CHECK) && !HACK_ENABLED(NDHACK_SMC_STRICT))
     return;
   // this can't be used any more since we started to check exact
   // block boundaries in invalidate_range()
   //if (i_regs->waswritten & (1<<dops[i].rs1))
   //  return;
   // (naively) assume nobody will run code from stack
-  if (dops[i].rs1 == 29)
+  if (dops[i].rs1 == 29 && !HACK_ENABLED(NDHACK_SMC_STRICT))
     return;
 
   int j, imm_maxdiff = 32, imm_min = cinfo[i].imm, imm_max = cinfo[i].imm, count = 1;
-  if (i < st->slen - 1 && dops[i+1].is_store && dops[i+1].rs1 == dops[i].rs1
+  // leave the check to the next store, which covers this one too, but not
+  // from a delay slot: when the branch is taken the next store never runs
+  if (i < st->slen - 1 && !dops[i].is_ds
+      && dops[i+1].is_store && dops[i+1].rs1 == dops[i].rs1
       && abs(cinfo[i+1].imm - cinfo[i].imm) <= imm_maxdiff)
     return;
   for (j = i - 1; j >= 0; j--) {
@@ -4567,10 +4613,43 @@ static void hlecall_assemble(struct compile_state *st, int i,
   call_c_cpu_handler(st, i, i_regs, ccadj_, st->start + i*4+4, 1, hlefunc);
 }
 
+// Safety net for "reserved instruction" in RAM code. The interpreter step
+// reads current RAM, so an RI here means the game got to pc through code
+// that was stale or half-loaded. Drop every compiled block and let the
+// instruction run once more from current RAM before the exception is
+// delivered (a load still in progress may have finished by then); the
+// second RI at the same pc goes to the game as usual.
+static void ndrc_execI(psxRegisters *regs)
+{
+  static u_int retry_pc = ~0u;
+  u_int pc = regs->pc;
+  u_int sr = regs->CP0.n.SR, cause = regs->CP0.n.Cause, epc = regs->CP0.n.EPC;
+
+  execI(regs);
+  if (((regs->CP0.n.Cause >> 2) & 0x1f) != R3000E_RI || regs->CP0.n.EPC != pc
+      || (regs->pc != 0x80000080 && regs->pc != 0xbfc00180)
+      || (pc & 0x1fffffff) >= 0x800000)
+    return;
+  if (pc == retry_pc) {
+    SysPrintf("ndrc: RI %08x @%08x again, delivering exception\n", regs->code, pc);
+    retry_pc = ~0u;
+    return;
+  }
+  SysPrintf("ndrc: RI %08x @%08x ra=%08x, dropping compiled code and retrying\n",
+    regs->code, pc, regs->GPR.n.ra);
+  retry_pc = pc;
+  ndrc_ri_retries++;
+  regs->CP0.n.SR = sr;
+  regs->CP0.n.Cause = cause;
+  regs->CP0.n.EPC = epc;
+  regs->pc = pc;
+  new_dynarec_invalidate_all_pages();
+}
+
 static void intcall_assemble(struct compile_state *st, int i,
   const struct regstat *i_regs, int ccadj_)
 {
-  call_c_cpu_handler(st, i, i_regs, ccadj_, st->start + i*4, 1, execI);
+  call_c_cpu_handler(st, i, i_regs, ccadj_, st->start + i*4, 1, ndrc_execI);
 }
 
 static void speculate_mov(int rs,int rt)
