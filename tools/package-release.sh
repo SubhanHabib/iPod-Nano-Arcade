@@ -6,11 +6,12 @@
 #           Apps/Data/ArcadeBeta, all nine consoles          -> dist/arcade-beta-<version>.zip
 # Both read games from the same /Data/<console> folders; each keeps its own settings.bin
 # (its launcher makes it on the first start).
-# Stage first, as described in README.md: build/stage-stable and build/stage-beta.
+# Stage first with tools/stage.sh stable|beta (after the builds below; tools/check-deps.sh
+# lists the inputs that live outside git): build/stage-stable and build/stage-beta.
 #   front ends: (cd .deps/arcade-nanoos && make frontend BUILD=build-lite EXTRA_CFLAGS=-DARCADE_HIDE_EXPERIMENTAL)
 #               (cd .deps/arcade-nanoos && make frontend BUILD=build-beta ARCADE_DATA=ArcadeBeta)
-#   launchers:  experiments/nanoos-arcade-boot: make BUILD=build-stable
-#               make BUILD=build-beta ARCADE_DATA=ArcadeBeta ARCADE_NAME="Arcade Beta"
+#   launchers:  (cd launcher && make BUILD=build-stable NANOAPPS_DIR=<nanoapps>)
+#               (cd launcher && make BUILD=build-beta ARCADE_DATA=ArcadeBeta ARCADE_NAME="Arcade Beta" NANOAPPS_DIR=<nanoapps>)
 #   manifests:  .deps/arcade-nanoos/tools/mkmanifest.py <nanoapps> <bundle> nanoosarcade Arcade
 #               .deps/arcade-nanoos/tools/mkmanifest.py <nanoapps> <bundle> nanoosarcadebeta "Arcade Beta"
 # Usage: tools/package-release.sh <version> stable|beta
