@@ -94,7 +94,21 @@ Each build writes `<build dir>/game.bin`. `build/build-arcade-cores.sh stage` al
 make -C .deps/NanoOS        # build/kernel.bin -> Apps/Data/Arcade/kernel.bin
 ```
 
-The app bundle (`manifest.napp`, `app.hbapp`, `icon.bin`) goes in `build/stage-arcade/Apps/NanoOS Arcade.nanoapp/`. `app.hbapp` is the NanoOS chainloader (`.deps/NanoOS/build/chainloader.hbapp`). `icon.bin` is made by `.deps/arcade-nanoos/tools/mkicon.py`. Building `manifest.napp` isn't scripted yet.
+The app bundle (`manifest.napp`, `app.hbapp`, `icon.bin`) goes in `build/stage-arcade/Apps/NanoOS Arcade.nanoapp/`. `app.hbapp` is the NanoOS chainloader (`.deps/NanoOS/build/chainloader.hbapp`). `icon.bin` is made by `.deps/arcade-nanoos/tools/mkicon.py`. `manifest.napp` is made by `.deps/arcade-nanoos/tools/mkmanifest.py` (run it with the NanoApps tools' Python).
+
+There are two apps that install side by side. Both read games from the same `/Data/<console>` folders.
+
+| | Arcade (stable) | Arcade Beta |
+|---|---|---|
+| App id | hb.nanoosarcade | hb.nanoosarcadebeta |
+| Bundle | `NanoOS Arcade.nanoapp` | `NanoOS Arcade Beta.nanoapp` |
+| Data and settings | `Apps/Data/Arcade` | `Apps/Data/ArcadeBeta` |
+| Consoles | 7 (no PS1, N64) | all 9 |
+| Front end | `make frontend BUILD=build-lite EXTRA_CFLAGS=-DARCADE_HIDE_EXPERIMENTAL` | `make frontend BUILD=build-beta ARCADE_DATA=ArcadeBeta` |
+| Launcher (`launcher/`) | `make BUILD=build-stable` | `make BUILD=build-beta ARCADE_DATA=ArcadeBeta ARCADE_NAME="Arcade Beta"` |
+| Manifest | `mkmanifest.py <nanoapps> <bundle> nanoosarcade Arcade` | `mkmanifest.py <nanoapps> <bundle> nanoosarcadebeta "Arcade Beta"` |
+
+The launcher makes the app's 32 KiB `settings.bin` on the first start. Stage the trees in `build/stage-stable` and `build/stage-beta`.
 
 ## Install on the iPod
 
@@ -106,8 +120,8 @@ The app bundle (`manifest.napp`, `app.hbapp`, `icon.bin`) goes in `build/stage-a
 ## Downloadable build
 
 ```sh
-tools/package-release.sh 1.0    # -> dist/arcade-1.0.zip
-tools/package-release.sh 1.0 lite   # -> dist/arcade-1.0-lite.zip, without PS1 and N64
+tools/package-release.sh 1.0 stable   # -> dist/arcade-1.0.zip, from build/stage-stable
+tools/package-release.sh 1.0 beta     # -> dist/arcade-beta-1.0.zip, from build/stage-beta
 ```
 
 The script checks that every file in the staged `Apps/` tree is there, then zips only the app bundle, the kernel and the cores. It never includes settings, saves or games. To install, unzip and copy the `Apps` folder to the root of the iPod's disk, merging it with the folder that's already there. Then follow steps 3 and 4 above.

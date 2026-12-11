@@ -1,7 +1,7 @@
 /* NanoOS game kit: what every emulator app shares on top of its core.
  *   - landscape and portrait touch layouts (arcade_pad.h), with a menu button
  *   - portrait picture blits (RGB565 -> the 240x432 panel, rows written in order)
- *   - the pause menu: Resume, Screen: Landscape/Portrait, FPS stats: On/Off, Exit game
+ *   - the pause menu: Resume, Screen orientation, FPS stats: On/Off, Exit game
  * Include once, from the app's main file. The app keeps its own landscape blit.
  *
  *   gk_init(api, "PlayStation", audio_pause);
@@ -157,13 +157,10 @@ static inline int gk_tilt_analog(int full) {
 #ifdef GK_HAVE_TILT
     static int last;
     if (gk.tilt != 2) return 0;
-    int16_t x, y, z;
-    int r = nano_tilt(&x, &y, &z);
+    int32_t right;   /* the same axis, sign and centre as tilt_lr (tilt.h) */
+    int r = tilt_right(gk.portrait ? NANO_ORIENT_PORTRAIT : NANO_ORIENT_LANDSCAPE, &right);
     if (r == -2) return 0;
     if (r) return last;
-    if (tilt_want_center) { tilt_cx = x; tilt_cy = y; tilt_want_center = 0; }
-    int32_t right = gk.portrait ? -((int32_t)x - tilt_cx) : -((int32_t)y - tilt_cy);
-    if (tilt_invert) right = -right;
     int32_t m = right < 0 ? -right : right;
     m = m <= 87 ? 0 : m >= 500 ? full : (m - 87) * full / 413;
     return last = (int)(right < 0 ? -m : m);
@@ -371,10 +368,12 @@ static inline int gk_text(uint32_t *fb, const ui_font_t *f, int x, int y, const 
 /* ---------- the pause menu ----------
  * Arcade's look (v3 mock): a dark rounded sheet over the dimmed game. An info block (the
  * console's tile with its pad, "PAUSED · GB", the game's title), Settings-style grouped rows
- * (Screen Wide/Tall, Tilt steering, FPS stats, Debug info; then Game settings >), and two
+ * (Screen orientation, Tilt steering, FPS stats, Debug info; then Game settings >), and two
  * pills, Resume and Exit game. Landscape: info and pills in a 124 px left column, the rows on
  * the right. Portrait: info on top, rows, then the pills at the bottom. Items act when the
- * finger lifts on them; the one under the finger is highlighted. */
+ * finger lifts on them; the one under the finger is highlighted. Taps go by hit rectangles
+ * (gk_item_hit) larger than what is drawn: whole rows out to the sheet's edges, the pills
+ * across their column, gaps split between neighbours, so no tap lands between two items. */
 #include "gk_art.h"
 enum { GK_I_RESUME, GK_I_SCREEN, GK_I_FPS, GK_I_TILT, GK_I_DEBUG, GK_I_EXIT, GK_I_SETTINGS, GK_ITEMS };
 #define GK_BG 0x0b0b0du
@@ -481,6 +480,9 @@ static inline void gk_padart(uint32_t *fb, const gka_art *a, int x, int y) {   /
     }
 }
 
+#if defined(NANO_EMU_FILES_ADDR) && defined(GK_EMU_TAPS)
+static int gk_emu_tap[2] = {-1, -1};
+#endif
 /* layout: the sheet, the info block, the pills and the rows, per orientation */
 typedef struct { int sx0, sy0, sx1, sy1, ix, iy, iw, px0, px1, ry, gx0, gx1, rows_y, set_y; } gk_lay_t;
 static inline int gk_rows(void) { return 3 + (gk.on_debug != 0); }
@@ -513,14 +515,63 @@ static inline void gk_item_rect(int i, int *x0, int *y0, int *x1, int *y1) {
     int r = i == GK_I_SCREEN ? 0 : i == GK_I_TILT ? 1 : i == GK_I_FPS ? 2 : 3;
     *x0 = l.gx0; *x1 = l.gx1; *y0 = l.rows_y + r * GK_ROW_H; *y1 = *y0 + GK_ROW_H;
 }
+/* the item's hit rectangle (layout coords): bigger than what is drawn and never overlapping.
+   Portrait: full width; the rows from just under the info block, the gaps (group / Game
+   settings / pills / Resume-Exit) split half and half, Exit to the bottom. Landscape: the left
+   column (pills) and the rows meet halfway between them; the first row from the top, the last
+   item and Exit to the bottom; Resume from just under the title. */
+static inline void gk_item_hit(int i, int *x0, int *y0, int *x1, int *y1) {
+    gk_item_rect(i, x0, y0, x1, y1);
+    if (*x0 == -1000) return;
+    gk_lay_t l = gk_layout();
+    int W = gk.portrait ? AP_PW : AP_W, H = gk.portrait ? AP_PH : AP_H;
+    int ph = gk.portrait ? 36 : 34, gend = l.rows_y + gk_rows() * GK_ROW_H;
+    int last = gk.L ? l.set_y + GK_ROW_H : gend;            /* the bottom of the last row */
+    int xm = (l.px1 + l.gx0) / 2;                           /* landscape: column | rows */
+    int rows_top = gk.portrait ? l.rows_y - 6 : 0;
+    int rows_bot = gk.portrait ? (last + l.ry) / 2 : H;
+    if (i == GK_I_RESUME || i == GK_I_EXIT) {
+        *x0 = 0; *x1 = gk.portrait ? W : xm;
+        int mid = l.ry + ph + 4;
+        if (i == GK_I_RESUME) { *y0 = gk.portrait ? rows_bot : l.ry - 6; *y1 = mid; }
+        else { *y0 = mid; *y1 = H; }
+        return;
+    }
+    *x0 = gk.portrait ? 0 : xm; *x1 = W;
+    if (*y0 == l.rows_y) *y0 = rows_top;                    /* first row */
+    if (gk.L && *y1 == gend) *y1 = (gend + l.set_y) / 2;    /* last row of the group, Game settings below */
+    if (i == GK_I_SETTINGS) *y0 = (gend + l.set_y) / 2;
+    if (*y1 == last) *y1 = rows_bot;                        /* the last row */
+}
 static inline int gk_item_at(int lx, int ly) {   /* landscape touch -> item, -1 none */
     int x = lx, y = ly;
     if (gk.portrait) { x = AP_PW - 1 - ly; y = lx; }
     for (int i = 0; i < GK_ITEMS; ++i) {
-        int x0, y0, x1, y1; gk_item_rect(i, &x0, &y0, &x1, &y1);
-        if (x >= x0 - 2 && x < x1 + 2 && y >= y0 - 2 && y < y1 + 2) return i;
+        int x0, y0, x1, y1; gk_item_hit(i, &x0, &y0, &x1, &y1);
+        if (x >= x0 && x < x1 && y >= y0 && y < y1) return i;
     }
     return -1;
+}
+/* Screen orientation's two segments (the same size the Wide | Tall words had): sx the
+   control's left, w0 landscape, w1 portrait. Returns the segment under touch (lx, ly), or -1 */
+static inline int gk_seg(int lx, int ly, int *sx, int *w0, int *w1) {
+    int x0, y0, x1, y1; gk_item_rect(GK_I_SCREEN, &x0, &y0, &x1, &y1);
+    *w0 = gk_tw(&GK10B, "Wide", 0) + 16; *w1 = gk_tw(&GK10B, "Tall", 0) + 16;
+    *sx = x1 - 10 - *w0 - *w1 - 4;
+    int x = lx, y = ly;
+    if (gk.portrait) { x = AP_PW - 1 - ly; y = lx; }
+    (void)y; (void)y0; (void)y1;
+    if (x >= *sx - 6 && x < *sx + 2 + *w0) return 0;       /* the left half reaches a little past the control */
+    if (x >= *sx + 2 + *w0) return 1;                       /* the right one out to the row's end */
+    return -1;
+}
+/* a phone outline: landscape (wide) or portrait; 1 px rounded stroke over `bg` */
+static inline void gk_phone(uint32_t *fb, int cx, int cy, int tall, uint32_t c, uint32_t bg) {
+    int w = tall ? 10 : 16, h = tall ? 16 : 10, x0 = cx - w / 2, y0 = cy - h / 2;
+    gk_rr(fb, x0, y0, x0 + w, y0 + h, 3, c);
+    gk_rr(fb, x0 + 1, y0 + 1, x0 + w - 1, y0 + h - 1, 2, bg);
+    if (tall) gk_fill(fb, cx - 2, y0 + 2, cx + 2, y0 + 3, c);   /* the speaker, at the top */
+    else gk_fill(fb, x0 + w - 3, cy - 2, x0 + w - 2, cy + 2, c);
 }
 /* a grouped row: highlight, divider, icon tile, label */
 static inline void gk_row(uint32_t *fb, int i, int hot, const gka_art *ic, uint32_t icol, const char *lab, int first, int last) {
@@ -534,7 +585,11 @@ static inline void gk_row(uint32_t *fb, int i, int hot, const gka_art *ic, uint3
     int cy = (y0 + y1) / 2;
     gk_rr(fb, x0 + 9, cy - 11, x0 + 31, cy + 11, 6, icol);
     gk_icon(fb, ic, x0 + 20 - ic->w / 2, cy - ic->h / 2, 0xffffffu);
-    gk_tx(fb, &GK13, x0 + 40, cy - GK13.h / 2, lab, 0xffffffu, 0);
+    const char *sp = strchr(lab, '\n');
+    if (!sp) { gk_tx(fb, &GK13, x0 + 40, cy - GK13.h / 2, lab, 0xffffffu, 0); return; }
+    char a[32]; size_t k = (size_t)(sp - lab) < 31 ? (size_t)(sp - lab) : 31; memcpy(a, lab, k); a[k] = 0;
+    gk_tx(fb, &GK13, x0 + 40, cy - GK13.h + 1, a, 0xffffffu, 0);
+    gk_tx(fb, &GK13, x0 + 40, cy - 1, sp + 1, 0xffffffu, 0);
 }
 static inline void gk_toggle(uint32_t *fb, int i, int on) {
     int x0, y0, x1, y1; gk_item_rect(i, &x0, &y0, &x1, &y1);
@@ -565,16 +620,18 @@ static inline void gk_menu_draw(uint32_t *fb, int hot) {
     /* rows */
     int nr = gk_rows();
     gk_rr(fb, l.gx0, l.rows_y, l.gx1, l.rows_y + nr * GK_ROW_H, 12, GK_GROUP);
-    gk_row(fb, GK_I_SCREEN, hot, &gka_ic_screen, 0x0a84ffu, "Screen", 1, 0);
-    {   /* Wide / Tall */
+    {   /* Screen orientation: [landscape | portrait] phone icons */
         int x0, y0, x1, y1; gk_item_rect(GK_I_SCREEN, &x0, &y0, &x1, &y1);
-        static const char *const opt[2] = {"Wide", "Tall"};
-        int w0 = gk_tw(&GK10B, opt[0], 0) + 16, w1 = gk_tw(&GK10B, opt[1], 0) + 16, sx = x1 - 10 - w0 - w1 - 4, cy = (y0 + y1) / 2;
+        int sx, w0, w1; gk_seg(-1, -1, &sx, &w0, &w1);
+        /* on one line when it ends 8 px before the control, else "Screen" over "orientation" */
+        int one = x0 + 40 + gk_tw(&GK13, "Screen orientation", 0) + 8 <= sx;
+        gk_row(fb, GK_I_SCREEN, hot, &gka_ic_screen, 0x0a84ffu, one ? "Screen orientation" : "Screen\norientation", 1, 0);
+        int cy = (y0 + y1) / 2;
         gk_rr(fb, sx, cy - 12, x1 - 10, cy + 12, 8, GK_BG);
         int sel = gk.portrait, xx = sx + 2 + (sel ? w0 : 0);
         gk_rr(fb, xx, cy - 10, xx + (sel ? w1 : w0), cy + 10, 6, 0x3a3a3eu);
-        gk_tx(fb, &GK10B, sx + 2 + 8, cy - GK10B.h / 2, opt[0], sel ? GK_GREY : 0xffffffu, 0);
-        gk_tx(fb, &GK10B, sx + 2 + w0 + 8, cy - GK10B.h / 2, opt[1], sel ? 0xffffffu : GK_GREY, 0);
+        gk_phone(fb, sx + 2 + w0 / 2, cy, 0, sel ? GK_GREY : 0xffffffu, sel ? GK_BG : 0x3a3a3eu);
+        gk_phone(fb, sx + 2 + w0 + w1 / 2, cy, 1, sel ? 0xffffffu : GK_GREY, sel ? 0x3a3a3eu : GK_BG);
     }
     gk_row(fb, GK_I_TILT, hot, &gka_ic_tilt, 0x5e5ce6u, "Tilt steering", 0, nr == 2);
     gk_toggle(fb, GK_I_TILT, gk.tilt != 0);
@@ -599,6 +656,18 @@ static inline void gk_menu_draw(uint32_t *fb, int hot) {
     gk_item_rect(GK_I_EXIT, &x0, &y0, &x1, &y1);
     gk_rr(fb, x0, y0, x1, y1, (y1 - y0) / 2, hot == GK_I_EXIT ? 0x4a1c1fu : 0x2e1214u);
     gk_tx(fb, &GK13B, (x0 + x1 - gk_tw(&GK13B, "Exit game", 0)) / 2, (y0 + y1) / 2 - GK13B.h / 2, "Exit game", 0xff6961u, 0);
+#if defined(NANO_EMU_FILES_ADDR) && defined(GK_EMU_TAPS)
+    {   /* NanoEmu: every hit rectangle's outline, and the last tap */
+        static const uint32_t hc[GK_ITEMS] = {0xff00ffu, 0x00ffffu, 0xffff00u, 0x00ff00u, 0xff8000u, 0xff0000u, 0x8080ffu};
+        for (int i = 0; i < GK_ITEMS; ++i) {
+            int a0, b0, a1, b1; gk_item_hit(i, &a0, &b0, &a1, &b1);
+            if (a0 == -1000) continue;
+            gk_fill(fb, a0 + 1, b0 + 1, a1 - 1, b0 + 2, hc[i]); gk_fill(fb, a0 + 1, b1 - 2, a1 - 1, b1 - 1, hc[i]);
+            gk_fill(fb, a0 + 1, b0 + 1, a0 + 2, b1 - 1, hc[i]); gk_fill(fb, a1 - 2, b0 + 1, a1 - 1, b1 - 1, hc[i]);
+        }
+        if (gk_emu_tap[0] >= 0) gk_rr(fb, gk_emu_tap[0] - 4, gk_emu_tap[1] - 4, gk_emu_tap[0] + 4, gk_emu_tap[1] + 4, 4, 0xff2020u);
+    }
+#endif
 }
 /* the game behind the sheet: darkened once per buffer while the menu is up; after a Screen
    switch the old picture no longer fits, so the buffers are cleared instead */
@@ -631,12 +700,30 @@ static inline int gk_menu(void) {
     uint32_t t0 = A->usec();
     if (gk.pause) gk.pause(1);
     gk_dimmed[0] = gk_dimmed[1] = gk_dimmed[2] = 0; gk_dim_clear = 0;
-    int armed = 0, down = 0, pressed = -1, under = -1, result = -1, dirty = 3, shown_hot = -2;
+    int armed = 0, down = 0, pressed = -1, under = -1, result = -1, dirty = 3, shown_hot = -2, fx = -1, fy = -1;
+    uint32_t want = 0;   /* when the pending redraw was asked for */
     while (result < 0) {
         nano_input_t in;
         nano_app_poll_input(&in);
         if (in.home_pressed) { result = GK_EXIT; break; }
         int x = 0, y = 0, t = gk_finger(&x, &y);
+#if defined(NANO_EMU_FILES_ADDR) && defined(GK_EMU_TAPS)
+        {   /* NanoEmu only (no touch there): a fixed set of taps, 1.8 s apart, each held 0.2 s, in the
+               current layout's coords (see gk_emu_taps); the last one lands between Resume and Exit */
+            static const short tp[][2] = {{431, 108}, {148, 100}, {300, 90}, {200, 2},   /* landscape */
+                                          {140, 154},                                     /* portrait */
+                                          {431, 30},                                      /* landscape */
+                                          {1, 226}, {60, 131},                            /* portrait */
+                                          {70, 183}};                                     /* landscape */
+            static uint32_t ts; if (!ts) ts = A->usec();
+            uint32_t e = A->usec() - ts, k = e / 1800000u;
+            if (k >= 1 && k - 1 < sizeof tp / sizeof tp[0] && e % 1800000u < 200000u) {
+                int X = tp[k - 1][0], Y = tp[k - 1][1];
+                t = 1; if (gk.portrait) { x = Y; y = AP_PW - 1 - X; } else { x = X; y = Y; }
+                gk_emu_tap[0] = X; gk_emu_tap[1] = Y;
+            }
+        }
+#endif
 #if defined(NANO_EMU_FILES_ADDR) && defined(GK_EMU_FPS_TOGGLES)
         {   /* NanoEmu only (no touch there): press FPS stats GK_EMU_FPS_TOGGLES times, 0.4 s apart, then Resume */
             static uint32_t tl; static int nt;
@@ -656,15 +743,22 @@ static inline int gk_menu(void) {
 #endif
         if (!armed) { if (!t) armed = 1; }
         else if (t) {
-            under = gk_item_at(x, y);
+            under = gk_item_at(x, y); fx = x; fy = y;
             if (!down) { down = 1; pressed = under; }
         } else if (down) {
             down = 0;
             if (pressed >= 0 && pressed == under) {
                 if (pressed == GK_I_RESUME) result = GK_RESUME;
                 else if (pressed == GK_I_SCREEN) {
-                    gk.portrait ^= 1; gk_invalidate(); dirty = 3;
-                    gk_dimmed[0] = gk_dimmed[1] = gk_dimmed[2] = 0; gk_dim_clear = 1;
+                    int sx, w0, w1, sg = gk_seg(fx, fy, &sx, &w0, &w1);   /* a segment: that one; the label: the other */
+                    int np = sg >= 0 ? sg : !gk.portrait;
+                    if (np != gk.portrait) {
+                        gk.portrait = np; gk_invalidate(); dirty = 3;
+#ifdef GK_HAVE_TILT
+                        tilt_center();   /* a new orientation: its own axis and level */
+#endif
+                        gk_dimmed[0] = gk_dimmed[1] = gk_dimmed[2] = 0; gk_dim_clear = 1;
+                    }
                 }
                 else if (pressed == GK_I_FPS) { gk.fps ^= 1; gk_invalidate(); dirty = 3; }
                 else if (pressed == GK_I_SETTINGS) { gk_arcade_exit(NGAME_EXIT_SETTINGS); result = GK_EXIT; }
@@ -681,7 +775,12 @@ static inline int gk_menu(void) {
         }
         int hot = down && pressed == under ? pressed : -1;
         if (hot != shown_hot) { shown_hot = hot; dirty = 3; }
-        if (dirty && A->lcd_ready()) {
+        if (!dirty) want = 0;
+        else if (!want) want = A->usec() | 1u;
+        /* like the games' own loops: wait for the panel at most 100 ms, then draw anyway, so a
+           panel that stays busy never leaves a switch unanswered on screen */
+        if (dirty && (A->lcd_ready() || A->usec() - want > 100000u)) {
+            want = 0;
             uint32_t *fb = A->lcd_back();
             gk_menu_backdrop(fb);
             gk_menu_draw(fb, hot);
@@ -697,8 +796,12 @@ static inline int gk_menu(void) {
         gk.L->opts[NGAME_OPT_SCREEN] = gk.portrait; gk.L->opts[NGAME_OPT_FPS] = gk.fps;
         gk.L->opts[NGAME_OPT_TILT] = gk.tilt; gk.L->opts[NGAME_OPT_DEBUG] = gk.debug;
     }
+#ifdef GK_HAVE_TILT
+    if (gk.tilt) tilt_center();   /* resuming: the way the iPod is held now is level */
+#endif
     if (gk.pause) gk.pause(0);
     gk.menu_touch = 1;   /* ignore a finger still on the button area */
     gk.paused_us += A->usec() - t0;
+    gk_meter.t0 = 0;   /* FPS stats start a fresh second after the menu */
     return result;
 }

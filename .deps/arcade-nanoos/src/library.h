@@ -7,7 +7,7 @@
 
 enum { C_PS1, C_N64, C_SNES, C_NES, C_GBA, C_GB, C_MD, C_SMS, C_GG, NCON };
 typedef struct {
-    const char *name, *upper, *badge, *core;   /* core: the folder under /Apps/Data/Arcade */
+    const char *name, *upper, *badge, *core;   /* core: the folder under ARCADE_DIR */
     uint32_t bg, fg, art;                      /* card colour, its text; art: unused (the pads are full colour) */
     uint8_t sil, stick;                        /* stick: an analogue stick exists (tilt Analogue) */
 } con_t;
