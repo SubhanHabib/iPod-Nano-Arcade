@@ -21,6 +21,10 @@ need "$ROOT/.deps/nano-ui/nano_ui.c"                   "GBA, Genesis and PS1 src
 need "$ROOT/.deps/nano-ui/nano_ui.h"                   "GBA, Genesis and PS1 src/nano_ui.h symlinks"
 need "$ROOT/experiments/nano-arcade/ps1/native/dispatch.h" "PS1 DRC library (ps1-gpu-nanoos/drc/drc.mk)"
 need "$ROOT/experiments/nano-arcade/ps1/native/pack.h"     "PS1 DRC library (ps1-gpu-nanoos/drc/drc.mk)"
+for h in core.h video.h battery.h audio/audio.h; do
+  need "$ROOT/experiments/nano-arcade/$h"              "PS1 core (ps1/retail includes ../../$h)"
+done
+need "$ROOT/build/nano-gpsp/src/bios/open_gba_bios.bin" "GBA core: gpSP's open BIOS (bios_data.S)"
 need "$ROOT/build/nano-gpsp/src/libretro/"             "GBA core (gba-nanoos/engine/engine.mk)"
 need "$ROOT/build/nano-gpsp/src/bios/"                 "GBA core (gba-nanoos/engine/engine.mk)"
 need "$NANOAPPS/sdk/hb_app.mk"                         "launcher/ (app.hbapp); pass the NanoApps dir"
