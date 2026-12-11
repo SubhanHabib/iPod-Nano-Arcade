@@ -73,10 +73,12 @@ The PS1, SNES and Genesis/SMS cores link a static library built from the emulato
 
 ```sh
 # PS1: PCSX ReARMed with the ari64 dynarec (see the header of drc.mk)
-make -C .deps/nano-pcsx-drc -f "$PWD/.deps/ps1-gpu-nanoos/drc/drc.mk"
+make -C .deps/nano-pcsx-drc -f "$PWD/.deps/ps1-gpu-nanoos/drc/drc.mk" TARGET=nano-pcsx.a
+# Genesis: PicoDrive
+make -C .deps/nano-picodrive -f "$PWD/experiments/nano-arcade/picodrive/picodrive.mk" nano-picodrive.a
 ```
 
-The SNES (`nano-snes9x2002.a`) and Genesis (`nano-picodrive.a`) libraries are built by their core's Makefile on first build.
+`TARGET=` is needed on the command line: `Makefile.libretro` otherwise names the archive `pcsx_rearmed_libretro.so` and the PS1 link cannot find it. The SNES library (`nano-snes9x2002.a`) is built by its core's Makefile on first build.
 
 ### 3. Cores
 
