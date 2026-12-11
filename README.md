@@ -1,166 +1,152 @@
-# Arcade for NanoOS
+<h1 align="center">Arcade for iPod nano</h1>
 
-Arcade is a game launcher for the iPod nano (7th generation) running NanoOS, a custom OS for that iPod. It is one app with one game library. When you pick a game, Arcade loads the emulator core for that console:
+<p align="center">
+  <strong>Play your old console games on an iPod nano (7th generation).</strong><br>
+  One app with one game library, from Game Boy all the way up to PlayStation and N64. Touch controls, tilt steering, portrait or landscape.
+</p>
 
-PS1 · N64 · SNES · NES · GBA · GB · Genesis · SMS · GG
+<p align="center">
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/download-latest-e8a317" alt="Download the latest release"></a>
+  <a href="https://github.com/nfzerox/NanoApps"><img src="https://img.shields.io/badge/needs-NanoApps-e8a317" alt="Needs NanoApps"></a>
+</p>
 
-## Features
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#add-your-games">Add your games</a> ·
+  <a href="#playing">Playing</a> ·
+  <a href="#status">Status</a> ·
+  <a href="docs/BUILDING.md">Build it yourself</a> ·
+  <a href="#credits">Credits</a>
+</p>
 
-- **Game library.** Arcade scans the iPod's disk for games and lists them by console. It also keeps a list of recent games and per-game settings.
-- **In-game ☰ menu.** Change the speed, switch between portrait and landscape, steer by tilting the iPod, and show FPS stats.
-- **GPU drawing for PS1 and N64.** Both cores draw on the iPod's MBX GPU. PS1 picks the CPU or GPU renderer for each frame. N64 uses gles2n64 HLE graphics and can fall back to the rokuyon software RDP.
-- **PS1 dynarec.** An ARM dynamic recompiler for the PS1 CPU (built with `DRC=1`).
+<p align="center">
+  <img src="docs/assets/hero.jpg" alt="Arcade on five iPod nanos: the game library, Sonic on GBA and Genesis, the pause menu, and Crash Bandicoot on PS1" width="860">
+</p>
 
-## How the app is laid out on the iPod
+## What is this?
 
-```
-Apps/
-  NanoOS Arcade.nanoapp/     app id hb.nanoosarcade
-    manifest.napp
-    app.hbapp
-    icon.bin
-  Data/Arcade/
-    kernel.bin               the Arcade kernel
-    game.bin                 the front end (game library)
-    settings.bin             settings and recent games (created by Arcade)
-    PS1/game.bin             one core per console
-    N64/game.bin
-    SNES/game.bin
-    NES/game.bin
-    GBA/game.bin
-    GameBoy/game.bin
-    Genesis/game.bin
-    MasterSystem/game.bin
-    GameGear/game.bin
-```
+Arcade turns an iPod nano 7th generation into a small handheld console. You open one app, pick a console, pick a game, and play. When you pick a game, Arcade loads the emulator for that console, so only one runs at a time.
 
-The Arcade kernel loads the front end. When you pick a game, the kernel runs that console's core, and when the game exits it loads the front end again.
+- **Consoles:** PS1 · N64 · SNES · NES · GBA · GB/GBC · Genesis · Master System · Game Gear
+- **Runs on:** iPod nano 7th generation, with [NanoApps](https://github.com/nfzerox/NanoApps) installed
+- **Game files are not included.** You bring your own copies of games you own
 
-## Adding games
+It runs on NanoOS, a small custom OS for the nano that takes over the whole iPod while you play. Leave Arcade and you're back on the normal iPod software.
 
-Copy games onto the iPod's disk:
+## Install
 
-| Console | Where games go |
-|---|---|
-| N64 | `/Data/N64/*.z64` |
-| PS1 | `/Data/PS1/<folder>/<game>.cue` (with its `.bin` files) |
-| SNES | `/Data/SNES` |
-| NES | `/Data/NES` |
-| GBA | `/Data/Advance` |
-| GB | `/Data/GameBoy` |
-| Genesis | `/Data/Genesis` |
-| SMS | `/Data/MasterSystem` |
-| GG | `/Data/GameGear` |
+There are two apps. They install side by side and share the same games, so you can have both.
 
-For the cartridge consoles, Arcade reads the `Games/NN/cart.*` slots and the folder's optional `library.txt`. The scanner is in `.deps/arcade-nanoos/src/library.h`.
-
-This repo has no games, BIOS files or disc images, and none can be included. Use only game images you own legally.
-
-## Building
-
-### 1. Toolchain
-
-- `arm-none-eabi-gcc` (GCC 14 or newer; on macOS `brew install arm-none-eabi-gcc`), plus `make`, `python3`, `curl`, `zip`.
-- The ARM newlib runtime and libstdc++ headers. They come from Debian packages and are not committed:
-
-```sh
-tools/fetch-deps.sh
-```
-
-### 2. Emulator libraries
-
-The PS1, SNES and Genesis/SMS cores link a static library built from the emulator's source tree:
-
-```sh
-# PS1: PCSX ReARMed with the ari64 dynarec (see the header of drc.mk)
-make -C .deps/nano-pcsx-drc -f "$PWD/.deps/ps1-gpu-nanoos/drc/drc.mk" TARGET=nano-pcsx.a
-# Genesis: PicoDrive
-make -C .deps/nano-picodrive -f "$PWD/experiments/nano-arcade/picodrive/picodrive.mk" nano-picodrive.a
-```
-
-`TARGET=` is needed on the command line: `Makefile.libretro` otherwise names the archive `pcsx_rearmed_libretro.so` and the PS1 link cannot find it. The SNES library (`nano-snes9x2002.a`) is built by its core's Makefile on first build.
-
-### 3. Cores
-
-```sh
-build/build-arcade-cores.sh            # front end + GB, NES, SNES, GBA, Genesis, SMS, GG
-cd .deps/ps1-gpu-nanoos   && make DRC=1 BUILD=build-arcade -j4
-cd .deps/n64-mupen-nanoos && make BUILD=build-arcade -j4   # N64_GL=0: rokuyon soft-RDP only
-```
-
-Each build writes `<build dir>/game.bin`. `build/build-arcade-cores.sh stage` also copies the cores into `build/stage-arcade/Apps/Data/Arcade/`. Copy the PS1 and N64 cores there yourself.
-
-### 4. Kernel and app bundle
-
-```sh
-make -C .deps/NanoOS KERNEL_DEFS=-DNANOOS_GAME_PROFILE   # build/kernel.bin -> Apps/Data/Arcade/kernel.bin (the flag turns on the game clock profile and SAFE check)
-```
-
-The app bundle (`manifest.napp`, `app.hbapp`, `icon.bin`) goes in `build/stage-arcade/Apps/NanoOS Arcade.nanoapp/`. `app.hbapp` is the NanoOS chainloader (`.deps/NanoOS/build/chainloader.hbapp`). `icon.bin` is made by `.deps/arcade-nanoos/tools/mkicon.py`. `manifest.napp` is made by `.deps/arcade-nanoos/tools/mkmanifest.py` (run it with the NanoApps tools' Python).
-
-There are two apps that install side by side. Both read games from the same `/Data/<console>` folders.
-
-| | Arcade (stable) | Arcade Beta |
+| | Arcade | Arcade Beta |
 |---|---|---|
-| App id | hb.nanoosarcade | hb.nanoosarcadebeta |
-| Bundle | `NanoOS Arcade.nanoapp` | `NanoOS Arcade Beta.nanoapp` |
-| Data and settings | `Apps/Data/Arcade` | `Apps/Data/ArcadeBeta` |
-| Consoles | 7 (no PS1, N64) | all 9 |
-| Front end | `make frontend BUILD=build-lite EXTRA_CFLAGS=-DARCADE_HIDE_EXPERIMENTAL` | `make frontend BUILD=build-beta ARCADE_DATA=ArcadeBeta` |
-| Launcher (`launcher/`) | `make BUILD=build-stable` | `make BUILD=build-beta ARCADE_DATA=ArcadeBeta ARCADE_NAME="Arcade Beta"` |
-| Manifest | `mkmanifest.py <nanoapps> <bundle> nanoosarcade Arcade` | `mkmanifest.py <nanoapps> <bundle> nanoosarcadebeta "Arcade Beta"` |
+| Consoles | SNES, NES, GBA, GB, Genesis, SMS, GG | All of those, plus PS1 and N64 |
+| For | Playing | Trying the newest work. PS1 and N64 are still slow |
 
-The launcher makes the app's 32 KiB `settings.bin` on the first start. Stage the trees in `build/stage-stable` and `build/stage-beta`.
+1. Install [NanoApps](https://github.com/nfzerox/NanoApps#download-and-install-nanoapps) on your iPod, if you haven't yet
+2. Download `arcade-<version>.zip` (or `arcade-beta-<version>.zip`) from the [Releases](../../releases/latest) page and unzip it
+3. Put the iPod in disk mode so it shows up as a drive on your computer
+4. Copy the `Apps` folder from the zip to the top of the iPod's drive. Merge it with the `Apps` folder that's already there
+5. [Add your games](#add-your-games), then eject the iPod
+6. Open **Arcade** on the iPod
 
-## Install on the iPod
+To update, do the same again. Your settings and games stay.
 
-1. Put the iPod in disk mode and mount it.
-2. Copy `Apps/NanoOS Arcade.nanoapp/` and `Apps/Data/Arcade/` (the kernel, the front end and every core's `game.bin`) to the iPod. Use the staged tree in `build/stage-arcade/Apps/` or a release zip.
-3. Put your games in `/Data/...` as shown in [Adding games](#adding-games).
-4. Eject the iPod, then open Arcade from the NanoOS home screen.
+## Add your games
 
-## Downloadable build
+Copy your games onto the iPod's drive, into the folder for each console. Create the folder if it isn't there.
 
-```sh
-tools/package-release.sh 1.0 stable   # -> dist/arcade-1.0.zip, from build/stage-stable
-tools/package-release.sh 1.0 beta     # -> dist/arcade-beta-1.0.zip, from build/stage-beta
+| Console | Folder | How |
+|---|---|---|
+| N64 | `Data/N64` | Drop in `.z64`, `.v64` or `.n64` files |
+| PS1 | `Data/PS1` | Drop in `.cue` files with their `.bin` files, or one folder per game |
+| Master System | `Data/MasterSystem` | Drop in `.sms` files |
+| Game Gear | `Data/GameGear` | Drop in `.gg` files |
+| SNES | `Data/SNES` | `Games/00/cart.sfc`, `Games/01/cart.sfc` … (up to 12) |
+| NES | `Data/NES` | `Games/00/cart.bin` … (up to 12) |
+| GBA | `Data/Advance` | `Games/00/cart.bin` … (up to 8) |
+| GB / GBC | `Data/GameBoy` | `Games/00/cart.bin` … (up to 32) |
+| Genesis | `Data/Genesis` | `Games/00/cart.bin` … (up to 6) |
+
+For N64, PS1, Master System and Game Gear, the file name is the name you see in Arcade. For the others, put each game in its own numbered folder. Arcade reads the name from the game itself. To pick your own names, add a `library.txt` next to the `Games` folder with one name per line, in folder order.
+
+Use plain, unzipped game files. PS1 games need to be single-track BIN/CUE.
+
+Here's what it looks like with a few games:
+
+```
+iPod/
+└── Data/
+    ├── N64/
+    │   └── Mario Kart 64.z64
+    ├── PS1/
+    │   └── Crash Bandicoot/
+    │       ├── Crash Bandicoot.cue
+    │       └── Crash Bandicoot.bin
+    └── Advance/
+        ├── library.txt
+        └── Games/
+            ├── 00/cart.bin
+            └── 01/cart.bin
 ```
 
-The script checks that every file in the staged `Apps/` tree is there, then zips only the app bundle, the kernel and the cores. It never includes settings, saves or games. To install, unzip and copy the `Apps` folder to the root of the iPod's disk, merging it with the folder that's already there. Then follow steps 3 and 4 above.
+## Playing
 
-## Status and limits
+- **Touch controls** sit on top of the game. Each console gets its own pad: D-pad and A/B for Game Boy, the △ ○ × □ diamond and shoulder buttons for PS1, and so on
+- **Hold it either way.** Landscape gives you the biggest picture. Portrait puts the game on top and the controls below it
+- **The ☰ button** pauses the game. From there you can switch orientation, turn on tilt steering, show FPS stats, or exit the game
+- **Tilt steering:** tilt the iPod to steer, for racing games. Turn it on in the ☰ menu
+- **Home** takes you back to the game library
+
+Arcade remembers your recent games and each game's settings.
+
+## Status
 
 | Console | Status | Speed |
 |---|---|---|
-| PS1 | Experimental | 10–25 fps |
-| N64 | Experimental | 10–25 fps |
 | SNES | Playable | Up to 60 fps |
 | NES | Playable | Up to 60 fps |
 | GBA | Playable | Up to 60 fps |
-| GB | Playable | Up to 60 fps |
+| GB / GBC | Playable | Up to 60 fps |
 | Genesis | Playable | Up to 60 fps |
-| SMS | Playable | Up to 60 fps |
-| GG | Playable | Up to 60 fps |
+| Master System | Playable | Up to 60 fps |
+| Game Gear | Playable | Up to 60 fps |
+| PS1 | Experimental, in Arcade Beta | 10–25 fps |
+| N64 | Experimental, in Arcade Beta | 10–25 fps |
 
-- No save states and no in-game saves yet.
-- `experiments/nano-arcade/` holds only the PicoDrive and PCSX port files the cores build from.
+- No save states yet
+- PS1 and N64 run, but most games are too slow to really play yet. They're getting faster with each beta
+- Tested on a real iPod nano 7th generation
 
-## Credits and licences
+If something doesn't work, open an issue. Say which console and game, and whether you were in Arcade or Arcade Beta.
 
-| Component | Used for | Licence |
+## Build it yourself
+
+See [docs/BUILDING.md](docs/BUILDING.md). You need the ARM GCC toolchain, Python 3 and the NanoApps SDK. It also covers testing in the NanoEmu emulator without an iPod.
+
+## Credits
+
+Arcade stands on a lot of other people's work. Go give them a star.
+
+- [NanoApps](https://github.com/nfzerox/NanoApps) by nfzerox, the homebrew app runtime for the nano. Arcade's launcher follows the chainloader from nfzerox's [iOS on iPod nano](https://github.com/nfzerox/iOSOniPodNano)
+- [NanoOS](https://github.com/j-w-i/NanoOS), the kernel Arcade runs on, and its hardware documentation for the nano
+- [NanoEmu](https://github.com/tenspav/NanoEmu), the iPod nano emulator used for testing
+
+The emulators:
+
+| Emulator | Used for | Licence |
 |---|---|---|
-| Mupen64Plus (ARM new_dynarec) | N64 core | GPL-2.0 |
-| gles2n64 | N64 GPU graphics | GPL-2.0 |
+| PCSX ReARMed, with the unai GPU and dynarec | PS1 | GPL-2.0 |
+| Mupen64Plus (ARM new_dynarec) | N64 | GPL-2.0 |
+| gles2n64 | N64 graphics on the iPod's GPU | GPL-2.0 |
 | cxd4 | N64 RSP | CC0 |
-| rokuyon | N64 software RDP | GPL-3.0 |
-| PCSX ReARMed, with the unai GPU and dynarec | PS1 core | GPL-2.0 |
-| Snes9x 2002 | SNES core | Snes9x licence (non-commercial) |
-| QuickNES | NES core | LGPL-2.1 |
-| gpSP | GBA core | GPL-2.0-or-later |
-| Peanut-GB | GB core | MIT |
-| PicoDrive | Genesis, SMS and GG cores | MAME-style (non-commercial) |
+| rokuyon | N64 software graphics | GPL-3.0 |
+| Snes9x 2002 | SNES | Snes9x licence (non-commercial) |
+| QuickNES | NES | LGPL-2.1 |
+| gpSP | GBA | GPL-2.0-or-later |
+| Peanut-GB | GB / GBC | MIT |
+| PicoDrive | Genesis, Master System and Game Gear | MAME-style (non-commercial) |
 | newlib, openlibm | C library and maths | BSD-style |
 
-`THIRD_PARTY.txt` and the licence files in each core's source tree have the full notices.
+`THIRD_PARTY.txt` and the licence files in each emulator's source have the full notices. Several emulators are GPL, so anyone sharing a build has to share the matching source too. Snes9x and PicoDrive don't allow commercial use, so Arcade can only be shared for free.
 
-**GPL obligations.** Several cores are GPL, so any binary you share (a `game.bin` or a full install) has to come with the matching source code, or a written offer to provide it, under the same licence. That includes the NanoOS glue linked into the core. Keep the copyright notices. Some cores, such as Snes9x and PicoDrive, ban commercial use, so the whole bundle can only be shared non-commercially.
+This is an unofficial fan project. It isn't affiliated with or endorsed by Apple, Nintendo, Sony or Sega. All trademarks belong to their owners. Please only play games you own.
