@@ -246,25 +246,30 @@ FUNCTION(cc_interrupt):
 	ldr	r10, [fp, #LO_cycle]
 	ldr	r0, [fp, #LO_pcaddr]
 	ldr	r1, [fp, #LO_next_interupt]
-	ldrb	r2, [fp, #LO_stop]
 	str	r1, [fp, #LO_last_count]
 	sub	r10, r10, r1
+	cmp	r0, r9
+	beq	1f
+	/* exception: drop a stale block at the resume pc (r9), also when
+	   the frame ends here (vblank), as the next frame starts at pc */
+	push	{r0, lr}
+	mov	r0, r9
+	bl	ndrc_check_resume
+	pop	{r0, lr}
+	ldrb	r2, [fp, #LO_stop]
 	tst	r2, r2
 	ldmfdne	sp!, {r4, r5, r6, r7, r8, r9, sl, fp, ip, pc}
-	cmp	r0, r9
-	bne	1f
+	b	2f
+1:
+	ldrb	r2, [fp, #LO_stop]
+	tst	r2, r2
+	ldmfdne	sp!, {r4, r5, r6, r7, r8, r9, sl, fp, ip, pc}
 	/* same pc: return into the block, unless an event invalidated code
 	   (it may be this block); then look the pc up again */
 	load_varadr_ext r2, ndrc_inv_flag
 	ldr	r2, [r2]
 	tst	r2, r2
 	bxeq	lr
-	b	2f
-1:
-	/* exception: drop a stale block at the resume pc (r9) */
-	mov	r0, r9
-	bl	ndrc_check_resume
-	ldr	r0, [fp, #LO_pcaddr]
 2:
 	ldr     r1, [fp, #LO_hash_table_ptr]
 	bl	ndrc_get_addr_ht
