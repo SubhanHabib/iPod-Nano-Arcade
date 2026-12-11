@@ -3,7 +3,9 @@
  *   int  tilt_lr(int portrait);  -1 = tilted left, +1 = right, 0 = level, no
  *                                sensor or an older kernel. Call once a frame.
  *   void tilt_center(void);      take the way the iPod is held now as level
- *                                (call when Tilt steering is switched on).
+ *                                (call when Tilt steering is switched on, when
+ *                                the game resumes from the menu, and when the
+ *                                screen orientation changes).
  *
  * Needs the NanoOS SDK's nano_tilt() (nano_app.h, kernel API v32: accel.c,
  * the LIS3DH). Readings are milli-g in NanoApps' hb_accel frame: X towards
@@ -11,6 +13,11 @@
  * screen, face up z = +1000. "Right" is the right-hand side as the player
  * sees the screen: portrait (Home at the bottom) -x, landscape with Home on
  * the right -y, landscape with Home on the left +y (tilt_lr_orient()).
+ *
+ * The centre belongs to one orientation: a call for another orientation than
+ * the one it was taken in takes a new centre from that sample (and answers
+ * level), so a centre taken in landscape (x about +-1000 mg there) is never
+ * used for portrait, where it would read as a full tilt to one side.
  *
  * The decision uses the sideways component minus the centre's: right/left
  * once it passes sin 15 deg (259 mg), back to level below sin 10 deg (174 mg)
@@ -39,28 +46,36 @@
 static int16_t tilt_cx, tilt_cy;               /* centre (milli-g) */
 static int8_t tilt_state;                      /* last answer: -1, 0, +1 */
 static uint8_t tilt_want_center;               /* centre on the next good sample */
+static uint8_t tilt_corient = 0xff;            /* the orientation the centre was taken in */
 static uint8_t tilt_invert = TILT_INVERT;
 
-/* The centre is taken from the next sample that arrives (one may not be ready
- * the instant the setting flips); until then the old centre stays. */
-static inline void tilt_center(void) {
+/* The centre is taken from the next sample that arrives (in the orientation that asks for it);
+ * until then the answer is level. */
+static inline void tilt_center(void) { tilt_state = 0; tilt_want_center = 1; }
+
+/* The sideways reading towards the player's right, centre taken off (milli-g), for orient:
+ * NANO_ORIENT_PORTRAIT (Home at the bottom: x, roll about the long axis), NANO_ORIENT_LANDSCAPE
+ * (Home right: -y) or NANO_ORIENT_LANDSCAPE_LEFT (Home left: +y). Returns nano_tilt()'s code:
+ * 0 a sample (*right set), -2 no accelerometer, other no sample yet. */
+static inline int tilt_right(uint32_t orient, int32_t *right) {
     int16_t x, y, z;
-    tilt_state = 0;
-    if (nano_tilt(&x, &y, &z) == 0) { tilt_cx = x; tilt_cy = y; tilt_want_center = 0; }
-    else tilt_want_center = 1;
+    int r = nano_tilt(&x, &y, &z);
+    if (r) return r;
+    if (orient != tilt_corient) { tilt_want_center = 1; tilt_state = 0; }
+    if (tilt_want_center) { tilt_cx = x; tilt_cy = y; tilt_corient = (uint8_t)orient; tilt_want_center = 0; }
+    int32_t dx = (int32_t)x - tilt_cx, dy = (int32_t)y - tilt_cy;
+    int32_t v = orient == NANO_ORIENT_PORTRAIT ? -dx : orient == NANO_ORIENT_LANDSCAPE_LEFT ? dy : -dy;
+    *right = tilt_invert ? -v : v;
+    return 0;
 }
 
 /* orient: NANO_ORIENT_PORTRAIT, NANO_ORIENT_LANDSCAPE (Home right) or
  * NANO_ORIENT_LANDSCAPE_LEFT (Home left). */
 static inline int tilt_lr_orient(uint32_t orient) {
-    int16_t x, y, z;
-    int r = nano_tilt(&x, &y, &z);
+    int32_t right;
+    int r = tilt_right(orient, &right);
     if (r == -2) return tilt_state = 0;        /* no accelerometer */
     if (r) return tilt_state;                  /* no sample yet: keep the last answer */
-    if (tilt_want_center) { tilt_cx = x; tilt_cy = y; tilt_want_center = 0; }
-    int32_t dx = (int32_t)x - tilt_cx, dy = (int32_t)y - tilt_cy;
-    int32_t right = orient == NANO_ORIENT_PORTRAIT ? -dx : orient == NANO_ORIENT_LANDSCAPE_LEFT ? dy : -dy;
-    if (tilt_invert) right = -right;
     int32_t keep = tilt_state > 0 ? right : -right;   /* towards the side held now */
     if (tilt_state && keep >= TILT_OFF_MG) return tilt_state;
     tilt_state = right >= TILT_ON_MG ? 1 : right <= -TILT_ON_MG ? -1 : 0;

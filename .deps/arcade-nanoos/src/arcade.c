@@ -3,8 +3,8 @@
  * and game settings (per-game overrides). Picking a game fills the kernel's launch block
  * (gameabi.h struct ngame_launch, API v33) with the console's core, the game's path and its
  * settings, and returns: the kernel runs the core, then loads Arcade again.
- * Settings and recents persist in /Apps/Data/Arcade/settings.bin (a 32 KiB zero-filled file,
- * nano_fs_save_*). The cores live in /Apps/Data/Arcade/<Console>/game.bin. */
+ * Settings and recents persist in ARCADE_DIR/settings.bin (/Apps/Data/Arcade, or ArcadeBeta) (a 32 KiB zero-filled file,
+ * nano_fs_save_*). The cores live in ARCADE_DIR/<Console>/game.bin. */
 #include "nano_app.h"
 #include "nano_fs.h"
 #include "nano_heap.h"
@@ -16,7 +16,9 @@
 #include "library.h"
 
 #define ARCADE_VERSION "1.0"
+#ifndef ARCADE_DIR   /* the app's own data folder; the Makefile sets it from ARCADE_DATA */
 #define ARCADE_DIR "/Apps/Data/Arcade"
+#endif
 #define SAVE_PATH ARCADE_DIR "/settings.bin"
 
 static const struct nanoos_api *A;
@@ -209,6 +211,9 @@ static void say(const char *s) { size_t k = strlen(s); if (k > 63) k = 63; memcp
 /* ---------- layout pass: one function per screen draws, or finds what is under a point ---------- */
 static int drawing, hit_x, hit_y, hit_id, hot_id = -1;
 enum { ID_GEAR = 1, ID_BACK, ID_HERO, ID_CHIP, ID_CON = 0x100, ID_GAME = 0x1000, ID_ROW = 0x2000, ID_SEG = 0x3000, ID_PLAY = 0x4000, ID_FAV };
+/* box(): the item's hit rectangle, which callers make bigger than what they draw: out to the
+   screen's sides, gaps between neighbours split half and half, so taps never fall between
+   items. Later boxes win (a row's segments over the row). */
 static int box(int id, int x0, int y0, int x1, int y1) {   /* hit test; returns 1 if this box is pressed */
     if (!drawing && hit_x >= x0 && hit_x < x1 && hit_y >= y0 && hit_y < y1 && hit_y >= cy0 && hit_y < cy1) hit_id = id;
     return drawing && id == hot_id;
@@ -232,7 +237,7 @@ static void upper(char *o, const char *s) { for (; *s; ++s) *o++ = *s >= 'a' && 
 
 /* round button with an icon (back, gear, favourite) */
 static void round_btn(int id, int x, int y, uint32_t bg, const ar_art *ic, uint32_t fg) {
-    int on = box(id, x, y, x + 30, y + 30);
+    int on = box(id, x - 10, y - 7, x + 40, y + 37);   /* 30 px disc, 50 x 44 hit */
     if (!drawing) return;
     disc(x + 15, y + 15, 15, pressed(bg, on));
     icon(ic, x + 15 - ic->w / 2, y + 15 - ic->h / 2, fg);
@@ -242,7 +247,7 @@ static void round_btn(int id, int x, int y, uint32_t bg, const ar_art *ic, uint3
 static void hero_card(int y) {
     const game_t *g = &games[hero]; const con_t *c = &cons[g->con];
     int x0 = 10, x1 = 230, y1 = y + 118;
-    int on = box(ID_HERO, x0, y, x1, y1);
+    int on = box(ID_HERO, 0, y, UW, y1 + 6);
     if (!drawing) return;
     uint32_t bg = pressed(c->bg, on), fg = c->fg, dim = mix(fg, bg, 170);
     int ocx0 = cx0, ocy0 = cy0, ocx1 = cx1, ocy1 = cy1;
@@ -264,7 +269,7 @@ static void hero_card(int y) {
     rcut(x0, y, x1, y1, 16, BG);
 }
 static void con_card(int id, int con, int x0, int y0, int x1, int y1) {
-    int on = box(id, x0, y0, x1, y1);
+    int on = box(id, x0 < 120 ? 0 : 120, y0 - 3, x0 < 120 ? 120 : UW, y1 + 4);   /* the 7 px gaps split */
     if (!drawing || y1 < cy0 || y0 >= cy1) return;
     uint32_t bg, fg; int s; const char *name; int count;
     if (con < 0) { bg = GROUP; fg = 0xffffff; s = SIL_JOY; name = "All games"; count = ngames; }
@@ -289,7 +294,7 @@ static void con_card(int id, int con, int x0, int y0, int x1, int y1) {
    shows the console once, in its header. `first`/`last` round the group's ends when pressed. */
 static void game_row(int id, int gi, int y0, int first, int last) {
     int x0 = 10, x1 = 230, h = row_h(gi), y1 = y0 + h;
-    int on = box(id, x0, y0, x1, y1);
+    int on = box(id, 0, y0 - (first ? 4 : 0), UW, y1 + (last ? 6 : 0));
     if (!drawing || y1 < cy0 || y0 >= cy1) return;
     const game_t *g = &games[gi]; const con_t *c = &cons[g->con];
     if (on) {
@@ -391,7 +396,7 @@ static void list_screen(void) {
     int x = 10;
     for (int i = 0; i < 3; ++i) {
         int w = text_w(&F11B, chips[i], 0) + 22;
-        int on = box(ID_CHIP + i, x, 44, x + w, 70);
+        int on = box(ID_CHIP + i, i ? x - 3 : 0, 40, i == 2 ? UW : x + w + 3, 76);
         if (drawing) {
             int sel = sv.sort == i;
             rrect(x, 46, x + w, 70, 12, pressed(sel ? 0xffffff : GROUP, on));
@@ -403,20 +408,28 @@ static void list_screen(void) {
 }
 
 /* grouped rows: icon square, label, then a control on the right */
-static int gy, gx0 = 10, gx1 = 230, grow;
-static void group_begin(int y, int rows) {
-    gy = y; grow = 0;
+static int gy, gx0 = 10, gx1 = 230, grow, grows, gpad0, gpad1, rhy0, rhy1;
+/* pad0/pad1: how far the first / last row's hit reaches above / below the group */
+static void group_begin(int y, int rows, int pad0, int pad1) {
+    gy = y; grow = 0; grows = rows; gpad0 = pad0; gpad1 = pad1;
     if (drawing) rrect(gx0, y, gx1, y + rows * 40, 13, GROUP);
 }
 static int row(int id, const ar_art *ic, uint32_t icol, const char *lab, uint32_t lcol) {
     int y0 = gy + grow * 40, y1 = y0 + 40;
-    int on = box(id, gx0, y0, gx1, y1);
+    rhy0 = y0 - (grow ? 0 : gpad0); rhy1 = y1 + (grow == grows - 1 ? gpad1 : 0);
+    int on = box(id, 0, rhy0, UW, rhy1);
     if (drawing) {
         if (on) { fill(gx0, y0 + (grow ? 0 : 6), gx1, y1, 0x26262a); if (!grow) rrect(gx0, y0, gx1, y0 + 12, 6, 0x26262a); }
         if (grow) fill(gx0 + 43, y0, gx1, y0 + 1, DIVIDER);
         rrect(gx0 + 10, y0 + 8, gx0 + 34, y0 + 32, 7, icol);
         icon(ic, gx0 + 22 - ic->w / 2, y0 + 20 - ic->h / 2, 0xffffff);
-        text(&F13, gx0 + 43, y0 + 20 - F13.h / 2, lab, lcol, 0);
+        const char *nl = strchr(lab, '\n');   /* "a\nb": two lines */
+        if (!nl) text(&F13, gx0 + 43, y0 + 20 - F13.h / 2, lab, lcol, 0);
+        else {
+            char a[32]; size_t k = (size_t)(nl - lab) < 31 ? (size_t)(nl - lab) : 31; memcpy(a, lab, k); a[k] = 0;
+            text(&F13, gx0 + 43, y0 + 5, a, lcol, 0);
+            text(&F13, gx0 + 43, y0 + 19, nl + 1, lcol, 0);
+        }
     }
     ++grow;
     return y0;
@@ -441,11 +454,42 @@ static void row_seg(int idbase, int y0, const char *const *opt, int n, int sel, 
     if (drawing) rrect(x, y, x + tw, y + 24, 8, BG);
     x += 2;
     for (int i = 0; i < n; ++i) {
-        int on = box(idbase + i, x, y0, x + w[i], y0 + 40);
+        int on = box(idbase + i, i ? x : x - 6, rhy0, i == n - 1 ? UW : x + w[i], rhy1);
         if (drawing) {
             if (i == sel) rrect(x, y + 2, x + w[i], y + 22, 6, pressed(strong ? 0x3a3a3e : 0x2a2a2e, on));
             else if (on) rrect(x, y + 2, x + w[i], y + 22, 6, 0x222226);
             text(&F10B, x + 7, y + 12 - F10B.h / 2, opt[i], i == sel ? (strong ? 0xffffff : LIGHTGREY) : GREY, 0);
+        }
+        x += w[i];
+    }
+}
+
+/* Screen orientation: the label (two lines when it does not fit beside the control), then a
+   segmented control of two phone outlines, landscape and portrait, the size the Wide | Tall
+   words had. Segment taps choose; the rest of the row switches. */
+static void phone(int cx, int cy, int tall, uint32_t c, uint32_t bg) {
+    int w = tall ? 10 : 16, h = tall ? 16 : 10, x0 = cx - w / 2, y0 = cy - h / 2;
+    rrect(x0, y0, x0 + w, y0 + h, 3, c);
+    rrect(x0 + 1, y0 + 1, x0 + w - 1, y0 + h - 1, 2, bg);
+    if (tall) fill(cx - 2, y0 + 2, cx + 2, y0 + 3, c); else fill(x0 + w - 3, cy - 2, x0 + w - 2, cy + 2, c);
+}
+static int orient_x(void) { return gx1 - 10 - (text_w(&F10B, "Wide", 0) + 14) - (text_w(&F10B, "Tall", 0) + 14) - 4; }
+static int orient_row(int id, uint32_t icol) {
+    int one = gx0 + 43 + text_w(&F13, "Screen orientation", 0) + 8 <= orient_x();
+    return row(id, &ic_screen, icol, one ? "Screen orientation" : "Screen\norientation", 0xffffff);
+}
+static void row_orient(int idbase, int y0, int sel, int strong) {
+    int w[2] = {text_w(&F10B, "Wide", 0) + 14, text_w(&F10B, "Tall", 0) + 14}, tw = 4 + w[0] + w[1];
+    int x = gx1 - 10 - tw, y = y0 + 8;
+    if (drawing) rrect(x, y, x + tw, y + 24, 8, BG);
+    x += 2;
+    for (int i = 0; i < 2; ++i) {
+        int on = box(idbase + i, i ? x : x - 6, rhy0, i ? UW : x + w[i], rhy1);
+        if (drawing) {
+            uint32_t bg = BG;
+            if (i == sel) rrect(x, y + 2, x + w[i], y + 22, 6, bg = pressed(strong ? 0x3a3a3e : 0x2a2a2e, on));
+            else if (on) rrect(x, y + 2, x + w[i], y + 22, 6, bg = 0x222226);
+            phone(x + w[i] / 2, y + 12, i, i == sel ? (strong ? 0xffffff : LIGHTGREY) : GREY, bg);
         }
         x += w[i];
     }
@@ -456,19 +500,18 @@ static void settings_screen(void) {
     int s = scroll[S_SETTINGS], y = 52 - s;
     clip(0, 44, UW, UH);
     label(y, "EVERY GAME"); y += 18;
-    group_begin(y, 4);
+    group_begin(y, 4, 26, 17);   /* from the header down; half the gap to INFO */
     int r = row(ID_ROW + R_SPEED, &ic_bolt, 0xff9f0a, "Speed", 0xffffff);
     row_seg(ID_SEG + 0, r, speed_name, 3, sv.speed, 1);
-    r = row(ID_ROW + R_SCREEN, &ic_screen, 0x0a84ff, "Screen", 0xffffff);
-    static const char *const scr[2] = {"Wide", "Tall"};
-    row_seg(ID_SEG + 4, r, scr, 2, sv.screen, 1);
+    r = orient_row(ID_ROW + R_SCREEN, 0x0a84ff);
+    row_orient(ID_SEG + 4, r, sv.screen, 1);
     r = row(ID_ROW + R_TILT, &ic_tilt, 0x5e5ce6, "Tilt steering", 0xffffff);
     row_value(r, tilt_name[sv.tilt], GREY);
     r = row(ID_ROW + R_SOUND, &ic_note, 0xff375f, "Sound", 0xffffff);
     row_toggle(r, sv.sound);
     y += 160 + 16;
     label(y, "INFO"); y += 18;
-    group_begin(y, 3);
+    group_begin(y, 3, 17, 8);
     r = row(ID_ROW + R_FPS, &ic_hash, GREEN, "FPS stats", 0xffffff);
     row_toggle(r, sv.fps);
     r = row(ID_ROW + R_DEBUG, &ic_info, GREY, "Debug info", 0xffffff);
@@ -514,14 +557,13 @@ static void game_screen(void) {
     int ps1 = g->con == C_PS1, any = 0;
     for (int i = 0; i < NOV; ++i) if (ov(g, i) >= 0) any = 1;
     int rows = 4 + ps1 + any;
-    group_begin(y, rows);
+    group_begin(y, rows, 18, 6);   /* the THIS GAME label; half the gap to Play */
     char v[48];
     int r = row(ID_ROW + R_SPEED, &ic_bolt, 0xff9f0a, "Speed", 0xffffff);
     if (ov(g, OV_SPEED) >= 0) row_value(r, speed_name[eff(g, OV_SPEED)], 0xffffff);
     else { strcpy(v, "Default \x01 "); strcat(v, speed_name[sv.speed]); row_value(r, v, GREY); }
-    r = row(ID_ROW + R_SCREEN, &ic_screen, 0x0a84ff, "Screen", 0xffffff);
-    static const char *const scr[2] = {"Wide", "Tall"};
-    row_seg(ID_SEG + 4, r, scr, 2, eff(g, OV_SCREEN), ov(g, OV_SCREEN) >= 0);
+    r = orient_row(ID_ROW + R_SCREEN, 0x0a84ff);
+    row_orient(ID_SEG + 4, r, eff(g, OV_SCREEN), ov(g, OV_SCREEN) >= 0);
     r = row(ID_ROW + R_TILT, &ic_tilt, 0x5e5ce6, "Tilt steering", 0xffffff);
     if (ov(g, OV_TILT) >= 0) row_value(r, tilt_name[eff(g, OV_TILT)], 0xffffff);
     else { strcpy(v, "Default \x01 "); strcat(v, tilt_name[eff(g, OV_TILT)]); row_value(r, v, GREY); }
@@ -536,7 +578,7 @@ static void game_screen(void) {
         r = row(ID_ROW + R_RESET, &ic_reset, 0xff453a, "Reset to defaults", 0xff453a);
     }
     y += rows * 40 + 12;
-    int on = box(ID_PLAY, 10, y, 230, y + 44);
+    int on = box(ID_PLAY, 0, y - 6, UW, y + 44 + 14);
     if (drawing) {
         rrect(10, y, 230, y + 44, 22, pressed(0xffffff, on));
         int w = 14 + 7 + text_w(&F15B, "Play", 0), x = 120 - w / 2;
@@ -802,7 +844,7 @@ static void hold(int id) {
 /* ---------- touch: landscape logical -> portrait ---------- */
 #ifdef ARCADE_EMU_SCRIPT
 /* NanoEmu test builds only: booted without RetailOS, the emulated touch controller is not set
- * up, so a test plays touches from /Apps/Data/Arcade/emu-script.txt: lines
+ * up, so a test plays touches from ARCADE_DIR/emu-script.txt: lines
  * "seq ms x y hold_ms [dy]" (seq = the launch block's run count when Arcade started). */
 static int sc_ev[64][6], sc_n;
 static uint32_t sc_t0;
