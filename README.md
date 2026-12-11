@@ -93,7 +93,7 @@ Each build writes `<build dir>/game.bin`. `build/build-arcade-cores.sh stage` al
 ### 4. Kernel and app bundle
 
 ```sh
-make -C .deps/NanoOS        # build/kernel.bin -> Apps/Data/Arcade/kernel.bin
+make -C .deps/NanoOS KERNEL_DEFS=-DNANOOS_GAME_PROFILE   # build/kernel.bin -> Apps/Data/Arcade/kernel.bin (the flag turns on the game clock profile and SAFE check)
 ```
 
 The app bundle (`manifest.napp`, `app.hbapp`, `icon.bin`) goes in `build/stage-arcade/Apps/NanoOS Arcade.nanoapp/`. `app.hbapp` is the NanoOS chainloader (`.deps/NanoOS/build/chainloader.hbapp`). `icon.bin` is made by `.deps/arcade-nanoos/tools/mkicon.py`. `manifest.napp` is made by `.deps/arcade-nanoos/tools/mkmanifest.py` (run it with the NanoApps tools' Python).
