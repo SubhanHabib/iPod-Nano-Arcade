@@ -42,7 +42,7 @@ void gpuLoadImage(PtrUnion packet)
 	gpu_unai.dma.py = 0;
 	gpu_unai.dma.x_end = w0;
 	gpu_unai.dma.y_end = h0;
-	gpu_unai.dma.pvram = &gpu_unai.vram[x0+(y0*1024)];
+	gpu_unai.dma.pvram = &gpu_unai.vram[FRAME_OFFSET(x0, y0)];
 
 	gpu_unai.GPU_GP1 |= 0x08000000;
 }
@@ -68,7 +68,7 @@ void gpuStoreImage(PtrUnion packet)
 	gpu_unai.dma.py = 0;
 	gpu_unai.dma.x_end = w0;
 	gpu_unai.dma.y_end = h0;
-	gpu_unai.dma.pvram = &gpu_unai.vram[x0+(y0*1024)];
+	gpu_unai.dma.pvram = &gpu_unai.vram[FRAME_OFFSET(x0, y0)];
 	
 	gpu_unai.GPU_GP1 |= 0x08000000;
 }
@@ -98,8 +98,8 @@ void gpuMoveImage(PtrUnion packet)
 		s32 i,j;
 	    for(j=0;j<h0;j++)
 		 for(i=0;i<w0;i++)
-		  psxVuw [(1024*((y1+j)&511))+((x1+i)&0x3ff)]=
-		   psxVuw[(1024*((y0+j)&511))+((x0+i)&0x3ff)];
+		  psxVuw [(FRAME_PITCH*((y1+j)&511))+((x1+i)&0x3ff)]=
+		   psxVuw[(FRAME_PITCH*((y0+j)&511))+((x0+i)&0x3ff)];
 	}
 	else if ((x0&1)||(x1&1))
 	{
@@ -107,7 +107,7 @@ void gpuMoveImage(PtrUnion packet)
 		lpDst = lpSrc = gpu_unai.vram;
 		lpSrc += FRAME_OFFSET(x0, y0);
 		lpDst += FRAME_OFFSET(x1, y1);
-		x1 = FRAME_WIDTH - w0;
+		x1 = FRAME_PITCH - w0;
 		do {
 			x0=w0;
 			do { *lpDst++ = *lpSrc++; } while (--x0);
@@ -123,7 +123,7 @@ void gpuMoveImage(PtrUnion packet)
 		lpDst += ((FRAME_OFFSET(x1, y1))>>1);
 		if (w0&1)
 		{
-			x1 = (FRAME_WIDTH - w0 +1)>>1;
+			x1 = (FRAME_PITCH - w0 +1)>>1;
 			w0>>=1;
 			if (!w0) {
 				do {
@@ -142,7 +142,7 @@ void gpuMoveImage(PtrUnion packet)
 		}
 		else
 		{
-			x1 = (FRAME_WIDTH - w0)>>1;
+			x1 = (FRAME_PITCH - w0)>>1;
 			w0>>=1;
 			do {
 				x0=w0;
@@ -189,7 +189,7 @@ void gpuClearImage(PtrUnion packet)
 		return;
 #endif
 		{
-			y0 = (FRAME_WIDTH - w0)>>1;
+			y0 = (FRAME_PITCH - w0)>>1;
 			w0>>=3;
 			do {
 				x0=w0;

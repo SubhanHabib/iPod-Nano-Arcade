@@ -399,6 +399,7 @@ static int expirep;
 static u_int dirty_entry_count;
 static u_int copy_size;
 #ifdef NANO_MUPEN
+unsigned n64_dyn_stats[8];   /* 0 blocks compiled, 1 invalidate_block, 2 cache wraps, 3 invalidate_page with blocks, 4 last invalidated block */
 /* NanoOS: the 512 KB table lives on the heap (nano_mupen.c) to keep the game's bss within 10 MB */
 extern void *n64_dynarec_hash;
 #define hash_table ((struct ll_entry *(*)[2])n64_dynarec_hash)
@@ -2920,6 +2921,9 @@ static void invalidate_page(u_int page)
   struct ll_entry *next;
   head=jump_in[page];
   jump_in[page]=0;
+#ifdef NANO_MUPEN
+  if(head) ++n64_dyn_stats[3];
+#endif
   while(head!=NULL) {
     inv_debug("INVALIDATE: %x\n",head->vaddr);
     remove_hash(head->vaddr);
@@ -3023,6 +3027,9 @@ static void invalidate_block_impl(u_int block)
 
 void invalidate_block(u_int block)
 {
+#ifdef NANO_MUPEN
+  ++n64_dyn_stats[1]; n64_dyn_stats[4]=block;
+#endif
   jit_write_begin();
   invalidate_block_impl(block);
   jit_write_end();
@@ -8924,6 +8931,9 @@ void new_dynarec_cleanup(void)
 
 static int new_recompile_block_impl(int addr)
 {
+#ifdef NANO_MUPEN
+  ++n64_dyn_stats[0];
+#endif
 #if defined(RECOMPILER_DEBUG) && !defined(RECOMP_DBG)
   recomp_dbg_block(addr);
 #endif
@@ -11984,8 +11994,12 @@ static int new_recompile_block_impl(int addr)
 
   // If we're within 256K of the end of the buffer,
   // start over from the beginning. (Is 256K enough?)
-  if(out > (u_char *)((u_char *)base_addr+(1<<TARGET_SIZE_2)-MAX_OUTPUT_BLOCK_SIZE-JUMP_TABLE_SIZE))
+  if(out > (u_char *)((u_char *)base_addr+(1<<TARGET_SIZE_2)-MAX_OUTPUT_BLOCK_SIZE-JUMP_TABLE_SIZE)) {
     out=(u_char *)base_addr;
+#ifdef NANO_MUPEN
+    ++n64_dyn_stats[2];
+#endif
+  }
 
   // Trap writes to any of the pages we compiled
   for(i=start>>12;i<=(int)((start+slen*4-4)>>12);i++) {

@@ -104,7 +104,7 @@ int vout_update(struct psx_gpu *gpu, int src_x, int src_y)
   if (h > 256 && gpu->state.downscale_enable && (src_y & 1))
     src_y++;
 
-  offset = (src_y * 1024 + src_x) * 2;
+  offset = VRAM_OFS(src_x, src_y) * 2;
   offset += src_x2 * bpp / 8;
 
   cbs->pl_vout_flip(vram, offset, !!(gpu->status & PSX_GPU_STATUS_RGB24),

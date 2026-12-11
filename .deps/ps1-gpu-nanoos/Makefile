@@ -18,7 +18,9 @@ APP_LDLIBS := -Wl,--start-group build/engine/ps1glue.a $(PCSX)/nano-pcsx.a $(CLI
 
 ifeq ($(DRC),1)
 APP_LDLIBS += -Wl,--defsym=_end=__bss_end
+APP_LDLIBS += -Wl,--wrap=new_dyna_pcsx_mem_isolate   # glue.c: drop compiled code on PS1 icache flushes
 endif
+APP_LDLIBS += $(PS1_EXTRA_LD)   # test builds only (e.g. -Wl,--wrap=ndrc_get_addr_ht)
 
 include $(NANOOS_DIR)/sdk/app.mk
 

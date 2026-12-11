@@ -311,7 +311,7 @@ static noinline void gpuTileDriverFn(le16_t *pDst, u16 data, u32 count,
 	for (; y0 < y1; ++y0) {
 		if (!(y0&li) && (y0&pi) != pif)
 			gpuTileSpanFn<CF>(pDst, data, count);
-		pDst += FRAME_WIDTH;
+		pDst += FRAME_PITCH;
 	}
 }
 
@@ -403,10 +403,10 @@ static noinline void gpuSpriteDriverFn(le16_t *pPixel, u32 count, const u8 *pTxt
 		u0_mask <<= 1;
 	}
 
-	for (; y0 < y1; ++y0, pPixel += FRAME_WIDTH, ++v0)
+	for (; y0 < y1; ++y0, pPixel += FRAME_PITCH, ++v0)
 	{
 	  if (y0 & li) continue;
-	  const u8 *pTxt = pTxt_base + ((v0 & v0_mask) * 2048);
+	  const u8 *pTxt = pTxt_base + ((v0 & v0_mask) * FRAME_BYTE_STRIDE);
 	  le16_t *pDst = pPixel;
 	  u32 u0 = u0_;
 	  u32 count1 = count;
@@ -457,12 +457,12 @@ static bool SpriteOverClut(const le16_t *pPixel, u32 count, s32 lines,
         const le16_t *clut, int n)
 {
   intptr_t d = clut - pPixel;
-  intptr_t row = d >= 0 ? d / FRAME_WIDTH : -((-d + FRAME_WIDTH - 1) / FRAME_WIDTH);
-  intptr_t col = d - row * FRAME_WIDTH;
+  intptr_t row = d >= 0 ? d / FRAME_PITCH : -((-d + FRAME_PITCH - 1) / FRAME_PITCH);
+  intptr_t col = d - row * FRAME_PITCH;
   if (row >= 0 && row < lines && col < (intptr_t)count)
     return true;
   // CLUT running past the row end
-  return col + n > FRAME_WIDTH && row + 1 >= 0 && row + 1 < lines;
+  return col + n > FRAME_PITCH && row + 1 >= 0 && row + 1 < lines;
 }
 
 static noinline const le16_t *SpriteLitClut(const gpu_unai_inner_t &inn, int bpp)
@@ -501,7 +501,7 @@ static void SpriteMaybeAsm(le16_t *pPixel, u32 count, const u8 *pTxt_base,
   s32 lines = inn.y1 - inn.y0;
   u32 u1m = inn.u + count - 1, v1m = inn.v + lines - 1;
   if (u1m == (u1m & (inn.mask_v00u & 0xff)) && v1m == (v1m & (inn.mask_v00u >> 24))) {
-    const u8 *pTxt = pTxt_base + inn.v * 2048;
+    const u8 *pTxt = pTxt_base + inn.v * FRAME_BYTE_STRIDE;
     switch (CF) {
     case 0x20: sprite_driver_4bpp_asm (pPixel, pTxt + inn.u / 2, count, &inn); return;
     case 0x40: sprite_driver_8bpp_asm (pPixel, pTxt + inn.u,     count, &inn); return;
@@ -509,7 +509,7 @@ static void SpriteMaybeAsm(le16_t *pPixel, u32 count, const u8 *pTxt_base,
     }
   }
   if (v1m == (v1m & (inn.mask_v00u >> 24))) {
-    const u8 *pTxt = pTxt_base + inn.v * 2048;
+    const u8 *pTxt = pTxt_base + inn.v * FRAME_BYTE_STRIDE;
     switch (CF) {
     case 0x20: sprite_driver_4bpp_l0_std_asm(pPixel, pTxt, count, &inn); return;
     case 0x22: sprite_driver_4bpp_l0_st0_asm(pPixel, pTxt, count, &inn); return;
@@ -744,20 +744,20 @@ endpolynotextgou:
 			//           (UNAI originally used 16.16)
 			if (CF_TEXTMODE==1) {  //  4bpp (CLUT)
 				u32 tu = (l_u >> 10) & mask_v00u;
-				u32 tv =  l_v & (mask_v00u >> 13);
+				u32 tv =  VRAM_ROWADJ(l_v & (mask_v00u >> 13));
 				u8 rgb=((u8*)TBA_)[tv+(tu>>1)];
 				uSrc=le16_to_u16(CBA_[(rgb>>((tu&1)<<2))&0xf]);
 				if (!uSrc) goto endpolytext;
 			}
 			if (CF_TEXTMODE==2) {  //  8bpp (CLUT)
 				u32 tu = (l_u >> 10) & mask_v00u;
-				u32 tv =  l_v & (mask_v00u >> 13);
+				u32 tv =  VRAM_ROWADJ(l_v & (mask_v00u >> 13));
 				uSrc = le16_to_u16(CBA_[((u8*)TBA_)[tv+tu]]);
 				if (!uSrc) goto endpolytext;
 			}
 			if (CF_TEXTMODE==3) {  // 16bpp
 				u32 tu = (l_u >> 10) & mask_v00u;
-				u32 tv = (l_v >> 1) & (mask_v00u >> 14);
+				u32 tv = VRAM_ROWADJ((l_v >> 1) & (mask_v00u >> 14));
 				uSrc = le16_to_u16(TBA_[tv+tu]);
 				if (!uSrc) goto endpolytext;
 			}

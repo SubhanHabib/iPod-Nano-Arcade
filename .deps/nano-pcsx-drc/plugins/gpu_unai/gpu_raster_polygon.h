@@ -361,7 +361,7 @@ void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 			int pi=(ProgressiveInterlaceEnabled()?(gpu_unai.inn.ilace_mask+1):0);
 			int pif=(ProgressiveInterlaceEnabled()?(gpu_unai.prog_ilace_flag?(gpu_unai.inn.ilace_mask+1):0):1);
 
-			for (; loop1; --loop1, ya++, PixelBase += FRAME_WIDTH,
+			for (; loop1; --loop1, ya++, PixelBase += FRAME_PITCH,
 					x3 += dx3, x4 += dx4 )
 			{
 				if (ya&li) continue;
@@ -669,7 +669,7 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 			int pi=(ProgressiveInterlaceEnabled()?(gpu_unai.inn.ilace_mask+1):0);
 			int pif=(ProgressiveInterlaceEnabled()?(gpu_unai.prog_ilace_flag?(gpu_unai.inn.ilace_mask+1):0):1);
 
-			for (; loop1; --loop1, ++ya, PixelBase += FRAME_WIDTH,
+			for (; loop1; --loop1, ++ya, PixelBase += FRAME_PITCH,
 					x3 += dx3, x4 += dx4,
 					u3 += du3, v3 += dv3 )
 			{
@@ -1015,7 +1015,7 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
 			int pi=(ProgressiveInterlaceEnabled()?(gpu_unai.inn.ilace_mask+1):0);
 			int pif=(ProgressiveInterlaceEnabled()?(gpu_unai.prog_ilace_flag?(gpu_unai.inn.ilace_mask+1):0):1);
 
-			for (; loop1; --loop1, ++ya, PixelBase += FRAME_WIDTH,
+			for (; loop1; --loop1, ++ya, PixelBase += FRAME_PITCH,
 					x3 += dx3, x4 += dx4,
 					r3 += dr3, g3 += dg3, b3 += db3 )
 			{
@@ -1411,7 +1411,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
 			int pi=(ProgressiveInterlaceEnabled()?(gpu_unai.inn.ilace_mask+1):0);
 			int pif=(ProgressiveInterlaceEnabled()?(gpu_unai.prog_ilace_flag?(gpu_unai.inn.ilace_mask+1):0):1);
 
-			for (; loop1; --loop1, ++ya, PixelBase += FRAME_WIDTH,
+			for (; loop1; --loop1, ++ya, PixelBase += FRAME_PITCH,
 					x3 += dx3, x4 += dx4,
 					u3 += du3, v3 += dv3,
 					r3 += dr3, g3 += dg3, b3 += db3 )

@@ -34,6 +34,10 @@
 
 extern const unsigned char cmd_lengths[256];
 extern struct ps1gpu_gpulib_head { uint32_t regs[16]; uint16_t *vram; } gpu;   /* gpulib's struct psx_gpu, first fields */
+/* VRAM row pitch in pixels: 1024, or more when the library pads rows (gpulib/gpu_vram.h).
+   Weak, so a library without it links and means 1024. */
+extern const unsigned gpulib_vram_pitch __attribute__((weak));
+static inline unsigned vram_pitch(void) { return &gpulib_vram_pitch ? gpulib_vram_pitch : 1024u; }
 int  __real_renderer_do_cmd_list(uint32_t *, int, uint32_t *, int *, int *, int *);
 void __real_renderer_sync_ecmds(uint32_t *);
 void __real_renderer_update_caches(int, int, int, int, int);
@@ -48,8 +52,23 @@ void __real_renderer_flush_queues(void);
 /* game GPU arena (0x08a00000..0x0a000000) */
 #define ARENA   ((void *)0x08a00000u)          /* gl2 managed textures (unused, required) */
 #define TARGET  ((uint32_t *)0x08b00000u)      /* 240x432 ARGB8888 max */
+#define TARGET2 ((uint32_t *)0x08b80000u)      /* PS1GPU_QUEUE: the second tile target (0x65400 bytes) */
+#ifndef PS1GPU_QUEUE
+#define PS1GPU_QUEUE 1   /* tiles in two targets: the MBX draws one while the CPU sends the next and writes back the last */
+#endif
 #define BGTEX   ((uint16_t *)0x08c00000u)      /* 512x512 ARGB1555: the draw area's VRAM */
+#define BGTEX2  ((uint16_t *)0x08c80000u)      /* PS1GPU_BG_KEEP: the second (double-buffered) area */
+#ifndef PS1GPU_FILL_CLEAR
+#define PS1GPU_FILL_CLEAR 0   /* a scene over a CPU-filled area starts from the fill colour, not a VRAM upload */
+#endif
+#ifndef PS1GPU_BG_KEEP
+#define PS1GPU_BG_KEEP 0
+#endif
 #define ATLAS   ((uint16_t *)0x09000000u)      /* 2048x2048 ARGB1555 */
+#ifndef PS1GPU_ATLAS2
+#define PS1GPU_ATLAS2 0       /* a second, 1024x1024 atlas: 15 more slots (and its own white block) */
+#endif
+#define ATLAS2  ((uint16_t *)0x09c00000u)      /* PS1GPU_ATLAS2: 1024x1024 ARGB1555, 2 MB */
 #define VRAMMEM 0x09800000u                     /* PS1 VRAM (CPU only), 2 MB + 4 KB */
 #define VERTS   ((void *)0x09b00000u)           /* scene vertex store (CPU only), 1 MB */
 /* nothing else uses 0x08a30000..0x0a000000: the kernel keeps its MBX pools in MM_DMA, gl2 only
@@ -66,6 +85,8 @@ static int loc_pos, loc_col, loc_uv, loc_a, loc_b;
 static int on;            /* polygons go to the GPU (this frame) */
 static int ready;         /* the GPU is open and has not faulted */
 static int automode;      /* pick the renderer per frame by measured cost */
+extern int gl2_nano_dbg[4];   /* gl2nano.c: [0] finish rc, [1] render_async rc */
+static int queue_ok;      /* PS1GPU_QUEUE and the kernel queues one render (API 22+) */
 static uint32_t rt;       /* render us this frame, either renderer */
 static int timing;        /* inside a timed renderer call */
 static int unai_stale;    /* unai's E1-E6 state is behind ex_regs */
@@ -102,7 +123,13 @@ static void cache_invalidate(const void *p, uint32_t bytes) {
 
 /* ---------- texture atlas ---------- */
 enum { V_A, V_N, V_S, V_M };
-#define NSLOT 63          /* slot 63: white block for untextured primitives */
+#define NSLOT1 63         /* atlas 1 slots; its slot 63: white block for untextured primitives */
+#define NSLOT (NSLOT1 + (PS1GPU_ATLAS2 ? 15 : 0))   /* atlas 2 (tex 3): slots 63..77, its slot 15 white */
+#define WHITE2 ((3 * 256 + 16) * 2)                 /* atlas 2's white texel, in 1/2048 units */
+static inline uint16_t *slot_ptr(unsigned s) {   /* CPU view of a slot's first texel */
+    if (s < NSLOT1) return (uint16_t *)CPU(ATLAS) + slot_base(s);
+    s -= NSLOT1; return (uint16_t *)CPU(ATLAS2) + (((spread(s & 3u) << 1) | spread(s >> 2)) << 16);
+}
 #define WHITE_U (7 * 256 + 16)
 #define WHITE_V (7 * 256 + 16)
 typedef struct {
@@ -115,8 +142,12 @@ typedef struct {
 } tex_t;
 static tex_t tc[NSLOT];
 static uint32_t serial;          /* scene serial */
-static uint64_t scene_slots;     /* slots sampled by the open scene */
+static uint64_t scene_slots[2]; /* slots sampled by the open scene */
+#define SS_HAS(i) ((scene_slots[(i) >> 6] >> ((i) & 63u)) & 1u)
+#define SS_SET(i) (scene_slots[(i) >> 6] |= 1ull << ((i) & 63u))
+#define SS_CLR() (scene_slots[0] = scene_slots[1] = 0)
 static int last_slot = -1;
+static unsigned cur_tex;          /* the open batch's texture: 0 atlas, 1/2 background, 3 atlas 2 */
 
 static inline uint16_t conv(uint32_t p, unsigned var) {
     uint32_t rgb = ((p & 31u) << 10) | (p & 0x3e0u) | ((p >> 10) & 31u), stp = p >> 15;
@@ -127,7 +158,17 @@ static inline uint16_t conv(uint32_t p, unsigned var) {
     default:  return (uint16_t)(stp ? 0xffffu : 0u);
     }
 }
+/* PS1GPU_BG_KEEP: each draw area's VRAM kept as a background texture, updated by the write-back,
+   so a scene that starts from VRAM does not convert the area again. bk_*: area rect; dropped when
+   anything else writes VRAM there. */
+static struct { int x0, y0, x1, y1, live; uint32_t used; } bk[2];
+static int bk_cur = -1;   /* the buffer this scene's background / write-back uses */
+static uint32_t bk_serial;
+static inline uint16_t *bk_tex(int i) { return i ? BGTEX2 : BGTEX; }
+static struct { int x0, y0, x1, y1, live; uint32_t argb; } solid;   /* PS1GPU_FILL_CLEAR: the last CPU fill, while VRAM there is unchanged */
 static void tex_invalidate(int x0, int y0, int x1, int y1) {   /* inclusive VRAM rect */
+    if (solid.live && !(x1 < solid.x0 || x0 > solid.x1 || y1 < solid.y0 || y0 > solid.y1)) solid.live = 0;
+    for (unsigned i = 0; i < 2; ++i) if (bk[i].live && !(x1 < bk[i].x0 || x0 > bk[i].x1 || y1 < bk[i].y0 || y0 > bk[i].y1)) bk[i].live = 0;
     for (unsigned i = 0; i < NSLOT; ++i) {
         tex_t *t = &tc[i];
         if (!t->live) continue;
@@ -138,18 +179,19 @@ static void tex_invalidate(int x0, int y0, int x1, int y1) {   /* inclusive VRAM
 }
 static void convert_block(tex_t *t, unsigned slot, unsigned bx, unsigned by) {
     const uint16_t *vram = gpu.vram;
+    const unsigned vp = vram_pitch();
     unsigned depth = (t->k1 >> 7) & 3u, tx = (t->k1 & 15u) * 64u, ty = ((t->k1 >> 4) & 1u) * 256u, var = (t->k1 >> 9) & 3u;
     unsigned wmx = (t->k2 & 31u) * 8u, wmy = ((t->k2 >> 5) & 31u) * 8u, wox = ((t->k2 >> 10) & 31u) * 8u, woy = ((t->k2 >> 15) & 31u) * 8u;
     if (depth == 3) depth = 2;
     if (depth < 2 && !t->pal_ok) {
         unsigned clut = t->k1 >> 16, cx = (clut & 63u) * 16u, cy = (clut >> 6) & 511u, n = depth ? 256u : 16u;
-        for (unsigned i = 0; i < n; ++i) t->pal[i] = conv(vram[cy * 1024u + ((cx + i) & 1023u)], var);
+        for (unsigned i = 0; i < n; ++i) t->pal[i] = conv(vram[cy * vp + ((cx + i) & 1023u)], var);
         t->pal_ok = 1;
     }
-    uint16_t *dst = (uint16_t *)CPU(ATLAS) + slot_base(slot);
+    uint16_t *dst = slot_ptr(slot);
     for (unsigned v = by * 32u; v < by * 32u + 32u; ++v) {
         unsigned vv = (v & ~wmy) | (woy & wmy);
-        const uint16_t *row = vram + ((ty + vv) & 511u) * 1024u;
+        const uint16_t *row = vram + ((ty + vv) & 511u) * vp;
         uint32_t my = myt[v];
         for (unsigned u = bx * 32u; u < bx * 32u + 32u; ++u) {
             unsigned uu = (u & ~wmx) | (wox & wmx);
@@ -172,11 +214,13 @@ static int tex_get(uint32_t k1, uint32_t k2, unsigned u0, unsigned u1, unsigned 
         for (unsigned i = 0; i < NSLOT; ++i) if (tc[i].live && tc[i].k1 == k1 && tc[i].k2 == k2) { s = (int)i; break; }
         if (s < 0) {
             uint32_t best = 0xffffffffu;
+            int pref = PS1GPU_ATLAS2 && cur_tex == 3, fs = -1;   /* atlas 2: a free slot in the atlas being drawn from, so batches don't split */
             for (unsigned i = 0; i < NSLOT; ++i) {
-                if (!tc[i].live) { s = (int)i; break; }
-                if ((scene_slots >> i) & 1u) continue;
-                if (tc[i].used < best) { best = tc[i].used; s = (int)i; }
+                if (!tc[i].live) { if (fs < 0 || (pref && (unsigned)fs < NSLOT1 && i >= NSLOT1)) fs = (int)i; if (!pref || i >= NSLOT1) break; continue; }
+                if (SS_HAS(i)) continue;
+                if (tc[i].used < best || (tc[i].used == best && pref && i >= NSLOT1)) { best = tc[i].used; s = (int)i; }
             }
+            if (fs >= 0) s = fs;
             if (s < 0) return -1;
             if (tc[s].live) ++st[11];
             tex_t *t = &tc[s];
@@ -198,7 +242,7 @@ static int tex_get(uint32_t k1, uint32_t k2, unsigned u0, unsigned u1, unsigned 
         t->valid |= need;
         st[9] += api->usec() - t0;
     }
-    t->used = serial; scene_slots |= 1ull << s; last_slot = s;
+    t->used = serial; SS_SET((unsigned)s); last_slot = s;
     return s;
 }
 
@@ -211,7 +255,7 @@ enum { BL_ALPHA, BL_ADD, BL_INVERT };
 typedef struct { uint8_t blend, tex; uint16_t count; uint32_t first; int16_t x0, y0, x1, y1; } batch_t;   /* bbox: area coords */
 static vtx_t *vs;                         /* vertex store */
 static batch_t bt[BCAP];
-static unsigned vn, nb, cur_tex;
+static unsigned vn, nb;
 static int scene;                         /* a scene is open */
 static uint32_t clear_argb;
 static uint16_t clear_vram;               /* the clear colour as a VRAM pixel */
@@ -249,8 +293,9 @@ static int area_ok(void) {   /* up to 512x512 (background texture); rendered in 
 static void gpu_fault(int rc) {
     st[13] = (uint32_t)rc; ++st[10];
     if (B.fault) gl2_nano_recover(&B);
-    scene = 0; vn = nb = 0; scene_slots = 0;
+    scene = 0; vn = nb = 0; SS_CLR();
     on = 0; ready = 0; unai_stale = 1;   /* unai from now on */
+    bk[0].live = bk[1].live = 0; solid.live = 0;
 }
 static void push_quad_raw(int r0, int c0, int r1, int c1, int u0, int v0, int u1, int v1, uint8_t r, uint8_t g, uint8_t b, uint8_t a, unsigned blend);
 static int scene_open(int clear, uint32_t argb) {
@@ -258,12 +303,27 @@ static int scene_open(int clear, uint32_t argb) {
     scene = 1; ++serial; ++st[2]; dx0 = 1; dx1 = 0; dy0 = 1; dy1 = 0;
     vn = nb = 0; clear_argb = clear ? argb : 0xff000000u;
     clear_vram = (uint16_t)(((argb >> 19) & 31u) | ((argb >> 6) & 0x3e0u) | ((argb << 7) & 0x7c00u));
-    if (!clear) {   /* start from what VRAM holds: the area as a 512x512 texture, one opaque quad */
-        uint32_t t0 = api->usec();
-        const uint16_t *vram = gpu.vram; uint16_t *bg = CPU(BGTEX);
+    if (PS1GPU_FILL_CLEAR && !clear && solid.live && solid.x0 <= ax0 && solid.y0 <= ay0 && solid.x1 >= ax1 && solid.y1 >= ay1) {
+        clear = 1; argb = solid.argb; clear_argb = argb; ++st[48];   /* VRAM there is one colour: a clear, exactly */
+        clear_vram = (uint16_t)(((argb >> 19) & 31u) | ((argb >> 6) & 0x3e0u) | ((argb << 7) & 0x7c00u));
+    }
+    bk_cur = -1;
+    if (PS1GPU_BG_KEEP) {   /* the buffer kept for this area, else the older one */
+        for (int i = 0; i < 2; ++i) if (bk[i].live && bk[i].x0 == ax0 && bk[i].y0 == ay0 && bk[i].x1 == ax1 && bk[i].y1 == ay1) bk_cur = i;
+        if (bk_cur >= 0) bk[bk_cur].used = ++bk_serial;
+    }
+    if (!clear && PS1GPU_BG_KEEP && bk_cur >= 0) {   /* the kept copy is VRAM's: no conversion */
         int w = ax1 - ax0 + 1, h = ay1 - ay0 + 1;
+        cur_tex = 1 + bk_cur; ++st[47];
+        push_quad_raw(0, 0, w, h, 0, 0, w * 4, h * 4, 128, 128, 128, 128, BL_ALPHA);
+    } else if (!clear) {   /* start from what VRAM holds: the area as a 512x512 texture, one opaque quad */
+        uint32_t t0 = api->usec();
+        if (PS1GPU_BG_KEEP) { bk_cur = bk[0].used <= bk[1].used ? 0 : 1; bk[bk_cur].x0 = ax0; bk[bk_cur].y0 = ay0; bk[bk_cur].x1 = ax1; bk[bk_cur].y1 = ay1; bk[bk_cur].live = 1; bk[bk_cur].used = ++bk_serial; }
+        const uint16_t *vram = gpu.vram; uint16_t *bg = CPU(bk_cur > 0 ? BGTEX2 : BGTEX);
+        int w = ax1 - ax0 + 1, h = ay1 - ay0 + 1;
+        const int vp = (int)vram_pitch();
         for (int y = 0; y < h; ++y) {
-            const uint16_t *row = vram + (ay0 + y) * 1024;
+            const uint16_t *row = vram + (ay0 + y) * vp;
             uint32_t my = myt[y];
             for (int x = 0; x < w; ++x) {
                 uint32_t p = row[(ax0 + x) & 1023];
@@ -271,7 +331,7 @@ static int scene_open(int clear, uint32_t argb) {
             }
         }
         cache_clean(bg, ((mxt[w - 1] | myt[h - 1]) + 1u) * 2u);   /* Morton order: (w-1, h-1) is the last texel used */
-        cur_tex = 1;
+        cur_tex = 1 + (bk_cur > 0);
         /* bg texel (x, y) = VRAM (ax0 + x, ay0 + y); push_quad_raw UVs are in 1/2048 units: x * 4 */
         push_quad_raw(0, 0, w, h, 0, 0, w * 4, h * 4, 128, 128, 128, 128, BL_ALPHA);
         ++st[3]; st[8] += api->usec() - t0;
@@ -281,14 +341,14 @@ static int scene_open(int clear, uint32_t argb) {
 }
 /* render one tile and write the drawn part back. tr: transposed (target rows = PS1 x, columns = PS1 y),
    else rows = PS1 y, columns = PS1 x. r0/c0: first row/column in area coords, th x tw: tile size */
-static int render_tile(int tr, unsigned r0, unsigned c0, unsigned th, unsigned tw) {
+static int tile_draw(int tr, unsigned r0, unsigned c0, unsigned th, unsigned tw, uint32_t *target) {
     uint32_t t0 = api->usec();
     float sx = 2.0f / (float)tw, sy = -2.0f / (float)th;
     glViewport(&C, 0, 432 - (int)th, (int)tw, (int)th);   /* gl2 places the window as 240x432: the target's top rows */
     if (tr) glUniform4f(&C, loc_a, 0.0f, sx, sy, 0.0f); else glUniform4f(&C, loc_a, sx, 0.0f, 0.0f, sy);
     glUniform4f(&C, loc_b, -1.0f - sx * (float)c0, 1.0f - sy * (float)r0, 0.0f, 0.0f);
     st[22] = (uint32_t)tr << 31 | r0 << 20 | c0 << 10 | (th >> 4) << 5 | (tw >> 4);
-    int rc = gl2_nano_begin_target(&B, TARGET, tw, th, tw, clear_argb);
+    int rc = gl2_nano_begin_target(&B, target, tw, th, tw, clear_argb);
     if (rc) { st[23] = 0xb0000000u | (uint32_t)(rc & 0xff); return rc; }
     /* the tile in area coords (x: PS1 x - ax0, y: PS1 y - ay0) */
     int tx0 = (int)(tr ? r0 : c0), ty0 = (int)(tr ? c0 : r0), tx1 = tx0 + (int)(tr ? th : tw) - 1, ty1 = ty0 + (int)(tr ? tw : th) - 1;
@@ -304,28 +364,32 @@ static int render_tile(int tr, unsigned r0, unsigned c0, unsigned th, unsigned t
         }
         if (k->tex != tex) {
             tex = k->tex;
-            if (tex) gl2_bind_texture_native(&C, 0, VA(BGTEX), 9u, GL2_TEX_ARGB1555);
+            if (tex == 3) gl2_bind_texture_native(&C, 0, VA(ATLAS2), 10u, GL2_TEX_ARGB1555);
+            else if (tex) gl2_bind_texture_native(&C, 0, VA(tex == 2 ? BGTEX2 : BGTEX), 9u, GL2_TEX_ARGB1555);
             else gl2_bind_texture_native(&C, 0, VA(ATLAS), 11u, GL2_TEX_ARGB1555);
         }
         glDrawArrays(&C, GL_TRIANGLES, (int)k->first, (int)k->count);
         ++st[1];
     }
-    uint32_t t1 = api->usec(); st[14] += t1 - t0;
-    rc = gl2_nano_end(&B);
-    uint32_t t2 = api->usec(); st[6] += t2 - t1;
-    if (rc) { st[23] = 0xe0000000u | (t2 - t1); st[24] = gl2_error_site(&C); st[25] = vn; if (api->mbx_timings) api->mbx_timings(&st[26]); return rc; }
-    /* write back the drawn bbox inside this tile */
+    st[14] += api->usec() - t0;
+    return 0;
+}
+/* write back the drawn bbox inside a rendered tile */
+static void tile_back(int tr, unsigned r0, unsigned c0, unsigned th, unsigned tw, const uint32_t *target) {
+    uint32_t t2 = api->usec();
+    int tx0 = (int)(tr ? r0 : c0), ty0 = (int)(tr ? c0 : r0), tx1 = tx0 + (int)(tr ? th : tw) - 1, ty1 = ty0 + (int)(tr ? tw : th) - 1;
     int x0 = dx0 - ax0, y0 = dy0 - ay0, x1 = dx1 - ax0, y1 = dy1 - ay0;
     if (x0 < tx0) x0 = tx0; if (y0 < ty0) y0 = ty0; if (x1 > tx1) x1 = tx1; if (y1 > ty1) y1 = ty1;
-    if (x0 > x1 || y0 > y1) return 0;
+    if (x0 > x1 || y0 > y1) return;
     uint16_t *vram = gpu.vram;
-    const uint32_t *T = (const uint32_t *)CPU(TARGET);
+    const int vp = (int)vram_pitch();
+    const uint32_t *T = (const uint32_t *)CPU(target);
     if (tr) {
         for (int x = x0; x <= x1; ++x) {
             const uint32_t *src = T + (unsigned)(x - tx0) * tw + (unsigned)(y0 - ty0);
             cache_invalidate(src, (unsigned)(y1 - y0 + 1) * 4u);
-            uint16_t *d = vram + (ay0 + y0) * 1024 + ax0 + x;
-            for (int y = y0; y <= y1; ++y, d += 1024) {
+            uint16_t *d = vram + (ay0 + y0) * vp + ax0 + x;
+            for (int y = y0; y <= y1; ++y, d += vp) {
                 uint32_t v = *src++;
                 *d = (uint16_t)(((v >> 19) & 31u) | ((v >> 6) & 0x3e0u) | ((v << 7) & 0x7c00u));
             }
@@ -334,15 +398,65 @@ static int render_tile(int tr, unsigned r0, unsigned c0, unsigned th, unsigned t
         for (int y = y0; y <= y1; ++y) {
             const uint32_t *src = T + (unsigned)(y - ty0) * tw + (unsigned)(x0 - tx0);
             cache_invalidate(src, (unsigned)(x1 - x0 + 1) * 4u);
-            uint16_t *d = vram + (ay0 + y) * 1024 + ax0 + x0;
+            uint16_t *d = vram + (ay0 + y) * vp + ax0 + x0;
             for (int x = x0; x <= x1; ++x) {
                 uint32_t v = *src++;
                 *d++ = (uint16_t)(((v >> 19) & 31u) | ((v >> 6) & 0x3e0u) | ((v << 7) & 0x7c00u));
             }
         }
     }
+    if (PS1GPU_BG_KEEP && bk_cur >= 0) {   /* also into the kept background (area coords, Morton) */
+        uint16_t *bg = CPU(bk_tex(bk_cur));
+        for (int y = y0; y <= y1; ++y) {
+            uint32_t my = myt[y];
+            for (int x = x0; x <= x1; ++x) {
+                uint32_t v = tr ? T[(unsigned)(x - tx0) * tw + (unsigned)(y - ty0)] : T[(unsigned)(y - ty0) * tw + (unsigned)(x - tx0)];
+                bg[mxt[x] | my] = (uint16_t)(0x8000u | ((v >> 9) & 0x7c00u) | ((v >> 6) & 0x3e0u) | ((v >> 3) & 31u));
+            }
+        }
+    }
     st[7] += api->usec() - t2;
+}
+static int render_tile(int tr, unsigned r0, unsigned c0, unsigned th, unsigned tw) {   /* draw, wait, write back */
+    int rc = tile_draw(tr, r0, c0, th, tw, TARGET);
+    if (rc) return rc;
+    uint32_t t1 = api->usec();
+    rc = gl2_nano_end(&B);
+    uint32_t t2 = api->usec(); st[6] += t2 - t1;
+    if (rc) { st[23] = 0xe0000000u | (t2 - t1); st[24] = gl2_error_site(&C); st[25] = vn; if (api->mbx_timings) api->mbx_timings(&st[26]); return rc; }
+    tile_back(tr, r0, c0, th, tw, TARGET);
     return 0;
+}
+/* the same tiles through the kernel's one-deep render queue, alternating TARGET and TARGET2: while
+   the MBX draws tile k the CPU writes back tile k-1 and sends tile k+1. Textures do not change
+   inside a scene, as the queue needs. Nonzero: nothing is pending or open, redo the scene in sync. */
+static int render_queued(int tr, unsigned rbase, unsigned cbase, unsigned rows, unsigned cols, unsigned th, unsigned tw) {
+    unsigned k = 0, pr = 0, pc = 0; uint32_t *pt = 0, *ret; int rc = 0;
+    for (unsigned r = 0; r < rows && !rc; r += th)
+        for (unsigned c = 0; c < cols; c += tw, ++k) {
+            uint32_t *t = (k & 1u) ? TARGET2 : TARGET;
+            rc = tile_draw(tr, rbase + r, cbase + c, th, tw, t); ++st[18];
+            if (rc) break;
+            uint32_t t1 = api->usec();
+            rc = gl2_nano_end_queued(&B, &ret);   /* waits for tile k-1, starts tile k */
+            uint32_t t2 = api->usec(); st[6] += t2 - t1;
+            if (rc) { st[23] = 0xd0000000u | (t2 - t1); st[24] = (uint32_t)gl2_nano_dbg[1]; break; }
+            if (pt) tile_back(tr, pr, pc, th, tw, pt);
+            pr = rbase + r; pc = cbase + c; pt = t;
+        }
+    if (!rc && pt) {
+        uint32_t t1 = api->usec();
+        rc = gl2_nano_finish(&B, &ret);
+        uint32_t t2 = api->usec(); st[6] += t2 - t1;
+        if (rc) st[23] = 0xc0000000u | (t2 - t1);
+        else tile_back(tr, pr, pc, th, tw, pt);
+    }
+    if (!rc) { ++st[54]; return 0; }
+    ++st[55];
+    if (B.fault) gl2_nano_recover(&B);
+    else { if (B.frame_open) (void)gl2_nano_end(&B); (void)gl2_nano_finish(&B, &ret); }
+    if (st[55] >= 3u) queue_ok = 0;   /* keeps failing: synchronous tiles from now on */
+    return rc;
 }
 static inline unsigned split(unsigned n, unsigned max, unsigned *parts) {   /* tile size (multiple of 16) */
     *parts = (n + max - 1u) / max;
@@ -350,11 +464,12 @@ static inline unsigned split(unsigned n, unsigned max, unsigned *parts) {   /* t
 }
 static void scene_flush(void) {
     if (!scene) return;
-    scene = 0; scene_slots = 0;
+    scene = 0; SS_CLR();
     if (dx0 > dx1 || dy0 > dy1) { vn = nb = 0; return; }
     if (!nb) {   /* only the clearing fill: no GPU pass, fill VRAM on the CPU */
         uint32_t t0 = api->usec();
-        for (int y = dy0; y <= dy1; ++y) { uint16_t *d = gpu.vram + y * 1024; for (int x = dx0; x <= dx1; ++x) d[x & 1023] = clear_vram; }
+        const unsigned vp = vram_pitch();
+        for (int y = dy0; y <= dy1; ++y) { uint16_t *d = gpu.vram + y * vp; for (int x = dx0; x <= dx1; ++x) d[x & 1023] = clear_vram; }
         tex_invalidate(dx0, dy0, dx1, dy1); ++st[44]; st[7] += api->usec() - t0;
         return;
     }
@@ -366,6 +481,7 @@ static void scene_flush(void) {
     int tr = trn * trm <= nrn * nrm;
     unsigned rows = tr ? w : h, cols = tr ? h : w, th = tr ? tr_rows : nr_rows, tw = tr ? tr_cols : nr_cols;
     unsigned rbase = tr ? bx : by, cbase = tr ? by : bx;
+    if (queue_ok && (rows > th || cols > tw) && !render_queued(tr, rbase, cbase, rows, cols, th, tw)) goto done;
     for (unsigned r = 0; r < rows; r += th)
         for (unsigned c = 0; c < cols; c += tw) {
             int rc = render_tile(tr, rbase + r, cbase + c, th, tw); ++st[18];
@@ -374,8 +490,14 @@ static void scene_flush(void) {
             }
             if (rc) { gpu_fault(rc); return; }
         }
+done:
     vn = nb = 0;
+    int keep = PS1GPU_BG_KEEP && bk_cur >= 0 && bk[bk_cur].live;
     tex_invalidate(dx0, dy0, dx1, dy1);
+    if (keep) {   /* the write-back kept it current: the MBX reads it next */
+        bk[bk_cur].live = 1;
+        cache_clean(bk_tex(bk_cur), ((mxt[ax1 - ax0] | myt[ay1 - ay0]) + 1u) * 2u);
+    }
 }
 static inline void grow(int x0, int y0, int x1, int y1) {   /* VRAM rect drawn, clipped to the area */
     if (x0 < ax0) x0 = ax0; if (y0 < ay0) y0 = ay0; if (x1 > ax1) x1 = ax1; if (y1 > ay1) y1 = ay1;
@@ -406,7 +528,11 @@ static void push_quad_raw(int r0, int c0, int r1, int c1, int u0, int v0, int u1
 typedef struct { int x, y; uint8_t r, g, b, u, v; } pv_t;
 /* one pass of a polygon: n = 3 or 4 vertices (quad: 0 1 2, 1 3 2) */
 static void emit_poly(const pv_t *p, unsigned n, int slot, unsigned blend, unsigned cmul, unsigned cdiv, uint8_t alpha, int raw) {
-    unsigned bu = slot >= 0 ? (unsigned)(slot & 7) * 256u : WHITE_U, bv = slot >= 0 ? (unsigned)(slot >> 3) * 256u : WHITE_V;
+    unsigned bu, bv, sc = 1;   /* sc: 1/2048 units per texel of the atlas used */
+    if (slot >= NSLOT1) { cur_tex = 3; sc = 2; bu = (unsigned)((slot - NSLOT1) & 3) * 256u; bv = (unsigned)((slot - NSLOT1) >> 2) * 256u; }
+    else if (slot >= 0) { cur_tex = 0; bu = (unsigned)(slot & 7) * 256u; bv = (unsigned)(slot >> 3) * 256u; }
+    else if (cur_tex == 3) { sc = 2; bu = bv = WHITE2 / 2; }   /* untextured: either atlas's white, no batch break */
+    else { bu = WHITE_U; bv = WHITE_V; }
     static const uint8_t order[2][3] = { { 0, 1, 2 }, { 1, 3, 2 } };
     for (unsigned t = 0; t < (n == 4 ? 2u : 1u); ++t) {
         const pv_t *a = &p[order[t][0]], *b = &p[order[t][1]], *c = &p[order[t][2]];
@@ -422,7 +548,7 @@ static void emit_poly(const pv_t *p, unsigned n, int slot, unsigned blend, unsig
             uint8_t r, g, bb;
             if (raw) r = g = bb = (uint8_t)(128u * cmul / cdiv);
             else { r = (uint8_t)(q->r * cmul / cdiv); g = (uint8_t)(q->g * cmul / cdiv); bb = (uint8_t)(q->b * cmul / cdiv); }
-            put(&o[i], q->x - ax0, q->y - ay0, slot >= 0 ? bu + q->u : bu, slot >= 0 ? bv + q->v : bv, r, g, bb, alpha);
+            put(&o[i], q->x - ax0, q->y - ay0, (slot >= 0 ? bu + q->u : bu) * sc, (slot >= 0 ? bv + q->v : bv) * sc, r, g, bb, alpha);
         }
         note(o, 3);
     }
@@ -500,8 +626,9 @@ static int gpu_cmd(const uint32_t *l, unsigned cmd) {
         }
         if (!scene && scene_open(0, 0)) return 1;
         grow(x, y, x + w - 1, y + h - 1);
-        push_quad_raw(x - ax0, y - ay0, x + w - ax0, y + h - ay0, WHITE_U, WHITE_V, WHITE_U, WHITE_V,
-                      (uint8_t)((c & 0xffu) >> 1), (uint8_t)(((c >> 8) & 0xffu) >> 1), (uint8_t)(((c >> 16) & 0xffu) >> 1), 128, BL_ALPHA);
+        { int wu = cur_tex == 3 ? WHITE2 : WHITE_U, wv = cur_tex == 3 ? WHITE2 : WHITE_V;
+        push_quad_raw(x - ax0, y - ay0, x + w - ax0, y + h - ay0, wu, wv, wu, wv,
+                      (uint8_t)((c & 0xffu) >> 1), (uint8_t)(((c >> 8) & 0xffu) >> 1), (uint8_t)(((c >> 16) & 0xffu) >> 1), 128, BL_ALPHA); }
         ++st[0];
         return 0;
     }
@@ -552,10 +679,13 @@ static int gpu_cmd(const uint32_t *l, unsigned cmd) {
         unsigned nv0 = vn; uint32_t prims0 = st[0], ser0 = serial;
         if (draw_prim(p, 4, textured, raw, semi, ex[1] & 0x1ffu, clut)) return 1;
         if (textured && st[0] != prims0 && serial == ser0) {   /* widen the far edges by one texel in every pass just emitted */
-            for (unsigned i = nv0; i < vn; ++i) {
-                vtx_t *o = &vs[i];
-                if (o->x == x0 + (int)w - ax0) o->u = (int16_t)(o->u + 16 > 32767 ? 32767 : o->u + 16);
-                if (o->y == y0 + (int)h - ay0) o->v = (int16_t)(o->v + 16 > 32767 ? 32767 : o->v + 16);
+            for (unsigned kb = nb; kb-- > 0 && bt[kb].first + bt[kb].count > nv0;) {   /* one texel: 16, or 32 in atlas 2 */
+                int d = bt[kb].tex == 3 ? 32 : 16;
+                for (unsigned i = bt[kb].first > nv0 ? bt[kb].first : nv0; i < bt[kb].first + bt[kb].count; ++i) {
+                    vtx_t *o = &vs[i];
+                    if (o->x == x0 + (int)w - ax0) o->u = (int16_t)(o->u + d > 32767 ? 32767 : o->u + d);
+                    if (o->y == y0 + (int)h - ay0) o->v = (int16_t)(o->v + d > 32767 ? 32767 : o->v + d);
+                }
             }
         }
         return 0;
@@ -612,10 +742,15 @@ static int cmd_list(uint32_t *list, int count, uint32_t *ex_regs, int *cycles_su
                 sync_unai();
                 int a = 0, b = 0, c = 0;
                 __real_renderer_do_cmd_list(l, len, ex_regs, &a, &b, &c);
-                ++st[4];
+                ++st[4]; st[49] = l[0]; st[50] = len > 1 ? l[1] : 0; st[51] = len > 2 ? l[2] : 0; st[52] = ex_regs[3]; st[53] = ex_regs[4];
                 if (cmd == 0x02) {
                     int x = (int)(l[1] & 0x3f0u), y = (int)((l[1] >> 16) & 0x1ffu), w = (int)(((l[2] & 0x3ffu) + 15u) & ~15u), h = (int)((l[2] >> 16) & 0x1ffu);
                     tex_invalidate(x, y, x + w - 1, y + h - 1);
+                    if (PS1GPU_FILL_CLEAR && w && h && x + w <= 1024 && y + h <= 512) {
+                        uint32_t c = l[0], r = c & 0xf8u, g = (c >> 8) & 0xf8u, b = (c >> 16) & 0xf8u;
+                        solid.x0 = x; solid.y0 = y; solid.x1 = x + w - 1; solid.y1 = y + h - 1; solid.live = 1;
+                        solid.argb = 0xff000000u | (r | r >> 5) << 16 | (g | g >> 5) << 8 | (b | b >> 5);
+                    }
                 } else { int x0, y0, x1, y1; area_of_regs(&x0, &y0, &x1, &y1); tex_invalidate(x0, y0, x1, y1); }
             }
         }
@@ -708,9 +843,12 @@ int ps1gpu_start(const struct nanoos_api *a, int mode) {
         uint16_t *w = (uint16_t *)CPU(ATLAS) + slot_base(63);
         for (unsigned i = 0; i < 1024; ++i) w[i] = 0xffffu;
         cache_clean(w, 2048);
+        if (PS1GPU_ATLAS2) { w = slot_ptr(NSLOT1 + 15); for (unsigned i = 0; i < 1024; ++i) w[i] = 0xffffu; cache_clean(w, 2048); }
     }
-    memset(tc, 0, sizeof tc); scene_slots = 0; last_slot = -1; scene = 0; vn = nb = 0;
+    memset(tc, 0, sizeof tc); memset(bk, 0, sizeof bk); solid.live = 0; bk_cur = -1; SS_CLR(); last_slot = -1; scene = 0; vn = nb = 0;
     unai_stale = 1; on = ready = 1; automode = mode == PS1GPU_AUTO;
+    queue_ok = PS1GPU_QUEUE && NGAME_API_TABLE(a) >= 22 && a->mbx_queue_capacity && a->mbx_render_async && a->mbx_queue_capacity();
+    st[55] = 0;
     st[43] = automode ? 1u : 2u;
     return 0;
 }
@@ -728,7 +866,8 @@ static void use(int gpu_on) {   /* at a frame boundary */
     if (on) { scene_flush(); on = 0; unai_stale = 1; return; }
     /* unai drew into VRAM without telling the texture cache: drop it */
     for (unsigned i = 0; i < NSLOT; ++i) tc[i].live = 0;
-    last_slot = -1; scene_slots = 0; on = 1;
+    bk[0].live = bk[1].live = 0; solid.live = 0;
+    last_slot = -1; SS_CLR(); on = 1;
 }
 #define HIST 8u          /* home frames compared with a probe */
 #define PROBE_WARM 2u    /* first probe frames not counted (texture cache, unai state) */

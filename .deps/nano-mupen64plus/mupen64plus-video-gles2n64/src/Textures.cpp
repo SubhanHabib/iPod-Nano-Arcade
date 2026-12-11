@@ -31,6 +31,73 @@
 #include "2xSAI.h"
 //#include "FrameBuffer.h"
 
+#ifdef NANO_GL
+extern "C" { extern uint32_t (*n64_usec)(void); extern unsigned nano_gl_us_up, nano_gl_tex_switch, nano_gl_tex_calls; }
+#endif
+
+#ifdef NANO_GL
+/* NanoOS: the GL runtime finds a texture by scanning all GL2_MAX_TEXTURES (420) of its texture
+ * objects (100 bytes each, ~42 KB: about one cache miss per object), and glBindTexture and every
+ * glTexParameteri do that scan. ActivateTexture made five such calls per texture switch, and
+ * Mario Kart 64 switches about 200 times a frame. Calls that would change nothing are skipped:
+ * the names bound on the two units and each cached texture's parameters are remembered here.
+ * The cache's own lookups go through a full crc index (the upstream hash map kept one texture
+ * per bucket, and every miss walked the whole cache list: up to 400 scattered entries). */
+/* N64_TEX_SHADOW=0 makes every call again (a check build; the crc index stays) */
+#ifndef N64_TEX_SHADOW
+#define N64_TEX_SHADOW 1
+#endif
+static CachedTexture *nano_bound[2];   /* the texture bound on each unit, when known */
+static int nano_bound_known[2];
+/* glActiveTexture(unit), then bind texture unless it is bound there already */
+void TextureCache_Bind( u32 unit, CachedTexture *texture )
+{
+    glActiveTexture( GL_TEXTURE0 + unit );
+    if (N64_TEX_SHADOW && unit < 2 && nano_bound_known[unit] && nano_bound[unit] == texture) return;
+    glBindTexture( GL_TEXTURE_2D, texture->glName ); ++nano_gl_tex_calls;
+    if (unit < 2) { nano_bound[unit] = texture; nano_bound_known[unit] = 1; }
+}
+/* something else was bound on unit (the next TextureCache_Bind there binds again) */
+void TextureCache_Forget( u32 unit )
+{
+    if (unit < 2) { nano_bound_known[unit] = 0; nano_bound[unit] = NULL; }
+}
+/* glTexParameteri on unit, which must be the active unit; skipped when the texture bound
+ * there already has that value */
+void TextureCache_Param( u32 unit, GLenum pname, GLint value )
+{
+    int i = pname == GL_TEXTURE_MIN_FILTER ? 0 : pname == GL_TEXTURE_MAG_FILTER ? 1 :
+            pname == GL_TEXTURE_WRAP_S ? 2 : pname == GL_TEXTURE_WRAP_T ? 3 : -1;
+    CachedTexture *texture = unit < 2 && nano_bound_known[unit] ? nano_bound[unit] : NULL;
+    if (texture && i >= 0) {
+        if (N64_TEX_SHADOW && texture->glParam[i] == value) return;
+        texture->glParam[i] = value;
+    }
+    glTexParameteri( GL_TEXTURE_2D, pname, value ); ++nano_gl_tex_calls;
+}
+static void nano_unbound( CachedTexture *texture )   /* it is being deleted */
+{
+    for (int u = 0; u < 2; ++u) if (nano_bound[u] == texture) TextureCache_Forget(u);
+}
+#define NANO_INDEX_BITS 10
+static CachedTexture *nano_index[1 << NANO_INDEX_BITS];
+static inline u32 nano_slot( u32 crc ) { return (crc ^ (crc >> 10) ^ (crc >> 20)) & ((1u << NANO_INDEX_BITS) - 1u); }
+static void nano_index_add( CachedTexture *t )
+{
+    if (t->indexed) return;
+    u32 k = nano_slot(t->crc);
+    t->hnext = nano_index[k]; nano_index[k] = t; t->indexed = 1;
+}
+static void nano_index_del( CachedTexture *t )
+{
+    if (!t->indexed) return;
+    CachedTexture **p = &nano_index[nano_slot(t->crc)];
+    while (*p && *p != t) p = &(*p)->hnext;
+    if (*p) *p = t->hnext;
+    t->indexed = 0;
+}
+#endif
+
 #define FORMAT_NONE     0
 #define FORMAT_I8       1
 #define FORMAT_IA88     2
@@ -384,6 +451,10 @@ void TextureCache_Init()
 #ifdef __HASHMAP_OPT
     cache.hash.init(11);
 #endif
+#ifdef NANO_GL
+    memset(nano_index, 0, sizeof nano_index);
+    nano_bound_known[0] = nano_bound_known[1] = 0;
+#endif
 
     if (config.texture.useIA) textureFormat = textureFormatIA;
     else textureFormat = textureFormatRGBA;
@@ -438,7 +509,12 @@ void TextureCache_Init()
     cache.dummy->textureBytes = 64;
     cache.dummy->tMem = 0;
 
+#ifdef NANO_GL
+    nano_index_add(cache.dummy);
+    TextureCache_Bind(0, cache.dummy);
+#else
     glBindTexture( GL_TEXTURE_2D, cache.dummy->glName );
+#endif
     OPENGL_CHECK_ERRORS;
 glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, dummyTexture);
 OPENGL_CHECK_ERRORS;
@@ -479,7 +555,10 @@ void TextureCache_RemoveBottom()
 {
     CachedTexture *newBottom = cache.bottom->higher;
 
-#ifdef __HASHMAP_OPT
+#ifdef NANO_GL
+    nano_index_del(cache.bottom);
+    nano_unbound(cache.bottom);
+#elif defined(__HASHMAP_OPT)
     CachedTexture* tex= cache.hash.find(cache.bottom->crc);
     if (tex == cache.bottom)
         cache.hash.insert(cache.bottom->crc, NULL);
@@ -529,7 +608,10 @@ void TextureCache_Remove( CachedTexture *texture )
         texture->lower->higher = texture->higher;
     }
 
-#ifdef __HASHMAP_OPT
+#ifdef NANO_GL
+    nano_index_del(texture);
+    nano_unbound(texture);
+#elif defined(__HASHMAP_OPT)
     CachedTexture* tex= cache.hash.find(texture->crc);
     if (tex == texture);
         cache.hash.insert(texture->crc, NULL);
@@ -561,10 +643,14 @@ CachedTexture *TextureCache_AddTop()
     }
 
     CachedTexture *newtop = (CachedTexture*)malloc( sizeof( CachedTexture ) );
+#ifdef NANO_GL
+    newtop->glParam[0] = newtop->glParam[1] = newtop->glParam[2] = newtop->glParam[3] = 0;
+    newtop->hnext = NULL; newtop->indexed = 0;
+#endif
 
     glGenTextures( 1, &newtop->glName );
 	OPENGL_CHECK_ERRORS;
-#ifdef NANO_GL
+#if defined NANO_GL && N64_MK64_FIX
     /* NanoOS: the runtime has GL2_MAX_TEXTURES objects, shared with its own channel copies
      * (alpha-only draws), so the names can run out before the cache's count does (Mario Kart
      * 64's menus: every upload then failed and drew white). Drop the oldest and retry. */
@@ -734,7 +820,13 @@ void TextureCache_LoadBackground( CachedTexture *texInfo )
 
     if (!config.texture.sai2x || (texFormat.format == FORMAT_I8 || texFormat.format == FORMAT_IA88))
     {
+#ifdef NANO_GL
+        { unsigned tu0 = n64_usec();
         glTexImage2D( GL_TEXTURE_2D, 0, glFormat, glWidth, glHeight, 0, glFormat, glType, dest);
+          nano_gl_us_up += n64_usec() - tu0; }
+#else
+        glTexImage2D( GL_TEXTURE_2D, 0, glFormat, glWidth, glHeight, 0, glFormat, glType, dest);
+#endif
 		OPENGL_CHECK_ERRORS;
 #ifdef NANO_GL
         { extern unsigned nano_gl_probe[8]; GLenum e = glGetError(); ++nano_gl_probe[0];
@@ -916,7 +1008,13 @@ void TextureCache_Load( CachedTexture *texInfo )
 #ifdef PRINT_TEXTUREFORMAT
         printf("j=%u DEST=0x%x SIZE=%i F=0x%x, W=%i, H=%i, T=0x%x\n", j, dest, texInfo->textureBytes,glFormat, glWidth, glHeight, glType); fflush(stdout);
 #endif
+#ifdef NANO_GL
+        { unsigned tu0 = n64_usec();
         glTexImage2D( GL_TEXTURE_2D, 0, glFormat, glWidth, glHeight, 0, glFormat, glType, dest);
+          nano_gl_us_up += n64_usec() - tu0; }
+#else
+        glTexImage2D( GL_TEXTURE_2D, 0, glFormat, glWidth, glHeight, 0, glFormat, glType, dest);
+#endif
 		OPENGL_CHECK_ERRORS;
 #ifdef NANO_GL
         { extern unsigned nano_gl_probe[8]; GLenum e = glGetError(); ++nano_gl_probe[0];
@@ -993,6 +1091,26 @@ u32 TextureCache_CalculateCRC( u32 t, u32 width, u32 height )
 
 void TextureCache_ActivateTexture( u32 t, CachedTexture *texture )
 {
+#ifdef NANO_GL
+    ++nano_gl_tex_switch;
+    TextureCache_Bind( t, texture );
+    if ((gDP.otherMode.textureFilter == G_TF_BILERP) || (gDP.otherMode.textureFilter == G_TF_AVERAGE) || (config.texture.forceBilinear))
+    {
+        TextureCache_Param( t, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+        TextureCache_Param( t, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+    }
+    else
+    {
+        TextureCache_Param( t, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+        TextureCache_Param( t, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+    }
+    TextureCache_Param( t, GL_TEXTURE_WRAP_S, (texture->clampS) ? GL_CLAMP_TO_EDGE : GL_REPEAT );
+    TextureCache_Param( t, GL_TEXTURE_WRAP_T, (texture->clampT) ? GL_CLAMP_TO_EDGE : GL_REPEAT );
+    texture->lastDList = RSP.DList;
+    TextureCache_MoveToTop( texture );
+    cache.current[t] = texture;
+    return;
+#endif
 
 #ifdef __HASHMAP_OPT
     cache.hash.insert(texture->crc, texture);
@@ -1042,6 +1160,12 @@ void TextureCache_ActivateTexture( u32 t, CachedTexture *texture )
 
 void TextureCache_ActivateDummy( u32 t)
 {
+#ifdef NANO_GL
+    TextureCache_Bind( t, cache.dummy );
+    TextureCache_Param( t, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+    TextureCache_Param( t, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+    return;
+#endif
     glActiveTexture(GL_TEXTURE0 + t);
 	OPENGL_CHECK_ERRORS;
 
@@ -1089,6 +1213,16 @@ void TextureCache_UpdateBackground()
         return;
     }
 
+#ifdef NANO_GL
+    for (CachedTexture *x = nano_index[nano_slot(crc)]; x; x = x->hnext)
+        if (_background_compare(x, crc))
+        {
+            TextureCache_ActivateTexture( 0, x );
+            cache.hits++;
+            return;
+        }
+    CachedTexture *current = NULL;   /* the index holds every cached texture */
+#else
 #ifdef __HASHMAP_OPT
     CachedTexture *tex = cache.hash.find(crc);
     if (tex)
@@ -1103,6 +1237,7 @@ void TextureCache_UpdateBackground()
 #endif
 
     CachedTexture *current = cache.top;
+#endif
     while (current)
     {
         if (_background_compare(current, crc))
@@ -1120,10 +1255,17 @@ void TextureCache_UpdateBackground()
 
     cache.current[0] = TextureCache_AddTop();
 
+#ifdef NANO_GL
+    TextureCache_Bind( 0, cache.current[0] );
+#else
     glBindTexture( GL_TEXTURE_2D, cache.current[0]->glName );
+#endif
 	OPENGL_CHECK_ERRORS;
     cache.current[0]->address = gSP.bgImage.address;
     cache.current[0]->crc = crc;
+#ifdef NANO_GL
+    nano_index_add( cache.current[0] );
+#endif
     cache.current[0]->format = gSP.bgImage.format;
     cache.current[0]->size = gSP.bgImage.size;
     cache.current[0]->width = gSP.bgImage.width;
@@ -1292,6 +1434,16 @@ void TextureCache_Update( u32 t )
         return;
     }
 
+#ifdef NANO_GL
+    for (CachedTexture *x = nano_index[nano_slot(crc)]; x; x = x->hnext)
+        if (_texture_compare(t, x, crc, width, height, clampWidth, clampHeight))
+        {
+            TextureCache_ActivateTexture( t, x );
+            cache.hits++;
+            return;
+        }
+    current = NULL;   /* the index holds every cached texture */
+#else
 #ifdef __HASHMAP_OPT
     CachedTexture *tex = cache.hash.find(crc);
     if (tex)
@@ -1306,6 +1458,7 @@ void TextureCache_Update( u32 t )
 #endif
 
     current = cache.top;
+#endif
     while (current)
     {
         if  (_texture_compare(t, current, crc, width, height, clampWidth, clampHeight))
@@ -1330,11 +1483,18 @@ void TextureCache_Update( u32 t )
         LOG(LOG_ERROR, "Texture Cache Failure\n");
     }
 
+#ifdef NANO_GL
+    TextureCache_Bind( t, cache.current[t] );
+#else
     glBindTexture( GL_TEXTURE_2D, cache.current[t]->glName );
+#endif
 	OPENGL_CHECK_ERRORS;
 
     cache.current[t]->address = gDP.textureImage.address;
     cache.current[t]->crc = crc;
+#ifdef NANO_GL
+    nano_index_add( cache.current[t] );
+#endif
 
     cache.current[t]->format = gSP.textureTile[t]->format;
     cache.current[t]->size = gSP.textureTile[t]->size;

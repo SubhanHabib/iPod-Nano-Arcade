@@ -160,7 +160,7 @@ static inline int gk_tilt_analog(int full) {
     int32_t right;   /* the same axis, sign and centre as tilt_lr (tilt.h) */
     int r = tilt_right(gk.portrait ? NANO_ORIENT_PORTRAIT : NANO_ORIENT_LANDSCAPE, &right);
     if (r == -2) return 0;
-    if (r) return last;
+    if (r) return tilt_want_center ? (last = 0) : last;   /* centring: level until a fresh sample */
     int32_t m = right < 0 ? -right : right;
     m = m <= 87 ? 0 : m >= 500 ? full : (m - 87) * full / 413;
     return last = (int)(right < 0 ? -m : m);
@@ -181,6 +181,24 @@ static inline unsigned gk_touch(int *n_out, int *menu) {
     for (int i = 0; i < n; ++i) k |= ap_input(L, c[i].x, c[i].y);
     int t = gk.tilt == 2 && gk.tilt_stick ? 0 : gk_tilt();
     k |= t < 0 ? L->left : t > 0 ? L->right : 0u;
+#if defined(NANO_EMU_FILES_ADDR) && defined(GK_EMU_PRESS_MS)
+    {   /* NanoEmu screenshots only (no touch there): from GK_EMU_PRESS_MS in, tap each button in
+         * turn (150 ms every 700 ms) to get past title screens; with GK_EMU_RIGHT_MS, from then on
+         * hold Right and tap only the first button (a side-scroller runs and jumps) */
+        static uint32_t t0;
+        if (!t0) t0 = gk.A->usec() | 1u;
+        uint32_t ms = (gk.A->usec() - t0) / 1000u;
+        if (ms > GK_EMU_PRESS_MS && ms % 700u < 150u && L->n) {
+#ifdef GK_EMU_RIGHT_MS
+            if (ms > GK_EMU_RIGHT_MS) k |= L->b[0].key; else
+#endif
+            k |= L->b[(ms / 700u) % L->n].key;
+        }
+#ifdef GK_EMU_RIGHT_MS
+        if (ms > GK_EMU_RIGHT_MS) k |= L->right;
+#endif
+    }
+#endif
     if (n_out) *n_out = n + gk.menu_touch;
     return k;
 }
@@ -189,12 +207,36 @@ static inline unsigned gk_touch(int *n_out, int *menu) {
 /* Landscape: draws over the game picture every frame (base: the picture's pixel in cached
  * RAM, or 0 to read the frame buffer). Portrait: the controls sit on black below the
  * picture, so a buffer is only redrawn when the keys held or the layout changed. */
+/* Landscape is replayed from runs recorded once per layout (arcade_pad.h ap_record); a
+ * layout that does not fit in GK_RUNS is drawn directly. */
+#ifndef GK_RUNS
+#define GK_RUNS 2560
+#endif
+static ap_run gk_runs[GK_RUNS];
+static struct { ap_layout land; unsigned n_draw, n; bool valid, ok; } gk_rec;
 static inline void gk_controls(uint32_t *fb, unsigned keys, uint32_t (*base)(int x, int y)) {
     if (!gk.portrait) {
+        if (!gk_rec.valid || memcmp(&gk_rec.land, &gk.land, sizeof gk.land)) {
+            memcpy(&gk_rec.land, &gk.land, sizeof gk.land);
+            ap_rec = gk_runs; ap_rec_cap = GK_RUNS; ap_rec_n = 0; ap_rec_full = false;
+            ap_draw(0, &gk.land, 0);
+            gk_rec.n_draw = ap_rec_n;
+            ap_menu_icon(0, &gk.land, false);
+            gk_rec.n = ap_rec_n;
+            ap_rec = 0;
+            gk_rec.ok = !ap_rec_full; gk_rec.valid = true;
+        }
         ap_base_fn = base;
-        ap_draw(fb, &gk.land, keys);
-        if (gk.draw_extra) gk.draw_extra(fb);
-        ap_menu_icon(fb, &gk.land, false);
+        if (gk_rec.ok) {
+            ap_use(&gk.land);
+            ap_replay(fb, gk_runs, gk_runs + gk_rec.n_draw, keys);
+            if (gk.draw_extra) gk.draw_extra(fb);
+            ap_replay(fb, gk_runs + gk_rec.n_draw, gk_runs + gk_rec.n, keys);
+        } else {
+            ap_draw(fb, &gk.land, keys);
+            if (gk.draw_extra) gk.draw_extra(fb);
+            ap_menu_icon(fb, &gk.land, false);
+        }
         ap_base_fn = 0;
         return;
     }

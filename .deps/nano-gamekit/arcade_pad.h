@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { AP_W = 432, AP_H = 240, AP_MARGIN = 5, AP_SYS_Y = 18, AP_SYS_GAP = 32, AP_SYS_RY = 9 };
+enum { AP_W = 432, AP_H = 240, AP_MARGIN = 5, AP_SYS_Y = 18, AP_SYS_GAP = 32, AP_SYS_RY = 9, AP_SYS_ICON_RX = 13 };
 enum { AP_PW = 240, AP_PH = 432 };   /* portrait logical size */
 enum { AP_MISS = 0x7fffffff, AP_PADDING = 1 << 20 };
 #define AP_FILL 0xd34a4e56u
@@ -117,7 +117,7 @@ static inline uint32_t ap_blend(uint32_t base, uint32_t c) {
  * dot is slow. ap_base_black: everything under the controls is black (portrait). */
 static uint32_t (*ap_base_fn)(int x, int y);
 static bool ap_base_black;
-static inline void ap_dot(uint32_t *fb, int x, int y, uint32_t c) {
+static inline void ap_put(uint32_t *fb, int x, int y, uint32_t c) {
     uint32_t *p;
     if (ap_portrait) {
         if ((unsigned)x >= AP_PW || (unsigned)y >= AP_PH) return;
@@ -129,22 +129,72 @@ static inline void ap_dot(uint32_t *fb, int x, int y, uint32_t c) {
     if ((c >> 24) == 255u) { *p = c; return; }
     *p = ap_blend(ap_base_black ? 0xff000000u : ap_base_fn ? ap_base_fn(x, y) : *p, c);
 }
+/* ---- recorded drawing (landscape) ----
+ * What ap_draw puts on screen depends only on the layout and the keys held, so gk_controls
+ * records it once as runs (a landscape column is contiguous in fb) and replays them each
+ * frame: the same pixels in the same order, without the shape maths. A run is c_on while
+ * its key is held, else c_off (key 0: always c_off). */
+typedef struct { uint32_t idx; uint16_t x, y, len, spare; unsigned key; uint32_t c_off, c_on; } ap_run;
+static ap_run *ap_rec;              /* recording into this (ap_rec_cap runs), else drawing */
+static unsigned ap_rec_n, ap_rec_cap;
+static bool ap_rec_full;            /* a dot did not fit, or the layout is portrait */
+static unsigned ap_keys_now;        /* the keys ap_draw is drawing */
+static inline void ap_record(int x, int y, uint32_t c_off, uint32_t c_on, unsigned key) {
+    if (ap_portrait) { ap_rec_full = true; return; }
+    if ((unsigned)x >= AP_W || (unsigned)y >= AP_H) return;
+    if (!key) c_on = c_off;
+    uint32_t idx = (uint32_t)x * AP_H + (AP_H - 1 - y);
+    if (ap_rec_n) {
+        ap_run *r = &ap_rec[ap_rec_n - 1];
+        if (r->idx + r->len == idx && r->x == x && r->y - r->len == y && r->key == key && r->c_off == c_off && r->c_on == c_on) { ++r->len; return; }
+    }
+    if (ap_rec_n == ap_rec_cap) { ap_rec_full = true; return; }
+    ap_rec[ap_rec_n++] = (ap_run){idx, (uint16_t)x, (uint16_t)y, 1, 0, key, c_off, c_on};
+}
+static inline void ap_dot(uint32_t *fb, int x, int y, uint32_t c) {
+    if (ap_rec) ap_record(x, y, c, c, 0); else ap_put(fb, x, y, c);
+}
+/* a dot that is c_on while key is held */
+static inline void ap_dotk(uint32_t *fb, int x, int y, uint32_t c_off, uint32_t c_on, unsigned key) {
+    if (ap_rec) ap_record(x, y, c_off, c_on, key); else ap_put(fb, x, y, ap_keys_now & key ? c_on : c_off);
+}
+/* Optional, with ap_base_fn: the base is black outside columns [ap_pic_x0, ap_pic_x1) */
+static int ap_pic_x0, ap_pic_x1;
+static inline void ap_replay(uint32_t *fb, const ap_run *r, const ap_run *end, unsigned keys) {
+    for (; r < end; ++r) {
+        uint32_t c = keys & r->key ? r->c_on : r->c_off, *p = fb + r->idx;
+        unsigned n = r->len;
+        if ((c >> 24) != 255u && ap_base_fn && ap_pic_x1 > ap_pic_x0 && (r->x < ap_pic_x0 || r->x >= ap_pic_x1)) c = ap_blend(0xff000000u, c);
+        if ((c >> 24) == 255u) { for (unsigned i = 0; i < n; ++i) p[i] = c; continue; }
+        if (ap_base_fn) {
+            uint32_t (*base)(int, int) = ap_base_fn;
+            int x = r->x, y = r->y;
+            for (unsigned i = 0; i < n; ++i) p[i] = ap_blend(base(x, y - (int)i), c);
+        } else {
+            for (unsigned i = 0; i < n; ++i) p[i] = ap_blend(p[i], c);
+        }
+    }
+}
 static inline bool ap_inside(int dx, int dy, int rx, int ry) {
     if (abs(dx) > rx || abs(dy) > ry) return false;
     if (rx != ry) { int e = abs(dx) - (rx - ry); dx = e > 0 ? e : 0; }
     return dx * dx + dy * dy <= ry * ry;
 }
-static inline void ap_shape(uint32_t *fb, int cx, int cy, int rx, int ry, uint32_t c, bool rect) {
+/* a filled rounded shape, c_on while key is held */
+static inline void ap_shape_k(uint32_t *fb, int cx, int cy, int rx, int ry, uint32_t c_off, uint32_t c_on, unsigned key, bool rect) {
     /* walk memory in order: a landscape column / a portrait row is contiguous in fb */
     if (ap_portrait) {
         for (int y = -ry; y <= ry; ++y)
             for (int x = -rx; x <= rx; ++x)
-                if (rect || ap_inside(x, y, rx, ry)) ap_dot(fb, cx + x, cy + y, c);
+                if (rect || ap_inside(x, y, rx, ry)) ap_dotk(fb, cx + x, cy + y, c_off, c_on, key);
         return;
     }
     for (int x = -rx; x <= rx; ++x)
         for (int y = ry; y >= -ry; --y)
-            if (rect || ap_inside(x, y, rx, ry)) ap_dot(fb, cx + x, cy + y, c);
+            if (rect || ap_inside(x, y, rx, ry)) ap_dotk(fb, cx + x, cy + y, c_off, c_on, key);
+}
+static inline void ap_shape(uint32_t *fb, int cx, int cy, int rx, int ry, uint32_t c, bool rect) {
+    ap_shape_k(fb, cx, cy, rx, ry, c, c, 0, rect);
 }
 /* 5x7 capitals and digits (nano_system_letter plus B, D, N, P, T, 1, 2; X Y U G . % / from the SNES, SMS and N64 copies) */
 static inline const uint8_t *ap_letter(char c) {
@@ -191,10 +241,10 @@ static inline void ap_menu_icon(uint32_t *fb, const ap_layout *L, bool pressed) 
 }
 static inline void ap_draw(uint32_t *fb, const ap_layout *L, unsigned keys) {
     ap_use(L);
+    ap_keys_now = keys;
     ap_shape(fb, L->pad_x, L->pad_y, L->pad_r, L->pad_r, AP_FILL, false);
     const unsigned dir[4] = {L->up, L->right, L->down, L->left};
     for (int i = 0; i < 4; ++i) {
-        uint32_t ink = keys & dir[i] ? AP_AQUA : AP_WHITE;
         int rows = L->chevrons ? L->pad_r * 10 / 45 : L->pad_r * 8 / 38;
         int off = L->chevrons ? L->pad_r * 32 / 45 : L->pad_r * 28 / 38, hollow = rows * 4 / 10;
         for (int d = 0; d < rows; ++d)
@@ -202,13 +252,24 @@ static inline void ap_draw(uint32_t *fb, const ap_layout *L, unsigned keys) {
                 if (L->chevrons && d > hollow && abs(a) < d - hollow) continue;
                 int dx = a, dy = d - off;
                 for (int j = 0; j < i; ++j) { int t = dx; dx = -dy; dy = t; }
-                ap_dot(fb, L->pad_x + dx, L->pad_y + dy, ink);
+                ap_dotk(fb, L->pad_x + dx, L->pad_y + dy, AP_WHITE, AP_AQUA, dir[i]);
             }
     }
     for (unsigned i = 0; i < L->n; ++i) {
         const ap_button *b = &L->b[i];
-        ap_shape(fb, b->x, b->y, b->rx, b->ry, keys & b->key ? AP_PRESSED : AP_FILL, b->kind == AP_SYSTEM);
-        if (b->kind == AP_PS_SYMBOL) {
+        /* SELECT and START: an icon on a narrow pill; the touch area stays the full rx */
+        int icon = b->kind == AP_SYSTEM && b->label ? !strcmp(b->label, "START") ? 1 : !strcmp(b->label, "SELECT") ? 2 : 0 : 0;
+        ap_shape_k(fb, b->x, b->y, icon ? AP_SYS_ICON_RX : b->rx, b->ry, AP_FILL, AP_PRESSED, b->key, b->kind == AP_SYSTEM);
+        if (icon == 1) {   /* start: a play triangle, 9 tall */
+            for (int x = 0; x < 8; ++x)
+                for (int y = -4 + x / 2; y <= 4 - x / 2; ++y) ap_dot(fb, b->x - 3 + x, b->y + y, AP_WHITE);
+        } else if (icon == 2) {   /* select: two overlapping rectangles, the back one outlined */
+            for (int x = -5; x <= 1; ++x)
+                for (int y = -4; y <= 1; ++y)
+                    if ((x == -5 || x == 1 || y == -4 || y == 1) && !(x >= -3 && y >= -2)) ap_dot(fb, b->x + x, b->y + y, AP_WHITE);
+            for (int x = -2; x <= 4; ++x)
+                for (int y = -1; y <= 4; ++y) ap_dot(fb, b->x + x, b->y + y, AP_WHITE);
+        } else if (b->kind == AP_PS_SYMBOL) {
             for (unsigned f = 0; f < 4; ++f) {
                 if (!b->label || b->label[0] != "TCXS"[f]) continue;
                 int sc = b->rx >= 24 ? 3 : 2, half = 9 * sc / 2;

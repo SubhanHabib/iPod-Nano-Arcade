@@ -24,6 +24,7 @@
 
 #include <stdint.h>
 #include "gpu.h"
+#include "../gpulib/gpu_vram.h"
 
 // Header shared between both standalone gpu_unai (gpu.cpp) and new
 // gpulib-compatible gpu_unai (gpulib_if.cpp)
@@ -220,11 +221,14 @@ static inline T Max3 (const T a, const T b, const T c)
 #define CHKMAX_X 1024
 #define CHKMAX_Y 512
 
+// FRAME_WIDTH: VRAM width in pixels (clipping); FRAME_PITCH: pixels from one
+// VRAM row to the next, 1024 or padded (../gpulib/gpu_vram.h)
 #define	FRAME_BUFFER_SIZE	(1024*512*2)
 #define	FRAME_WIDTH			  1024
 #define	FRAME_HEIGHT		  512
-#define	FRAME_OFFSET(x,y)	(((y)<<10)+(x))
-#define FRAME_BYTE_STRIDE     2048
+#define	FRAME_PITCH		  VRAM_PITCH
+#define	FRAME_OFFSET(x,y)	((y)*FRAME_PITCH+(x))
+#define FRAME_BYTE_STRIDE     VRAM_PITCH_B
 #define FRAME_BYTES_PER_PIXEL 2
 
 static inline s32 GPU_DIV(s32 rs, s32 rt)

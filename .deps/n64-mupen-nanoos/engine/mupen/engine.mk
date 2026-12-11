@@ -41,7 +41,7 @@ glue_o := $(out)/glue/nano_mupen.o $(out)/glue/nano_rsp.o $(out)/glue/rdp.o $(ou
 g2n := $(root)/.deps/nano-mupen64plus/mupen64plus-video-gles2n64/src
 nanogl := $(root)/.deps/NanoOS/runtime/gl2
 # the GL runtime limits: the app's Makefile passes the same list to the SDK's GL objects
-GL2DEFS ?= -DGL2_MAX_TEXTURES=420 -DGL2_TEXTURE_SLOT_BYTES=65536u -DGL2_TEXTURE_ARENA_BYTES=12058624u -DGL2_MAX_TEXTURE_SIZE=256 -DGL2_MAX_PROGRAMS=5 \
+GL2DEFS ?= -DGL2_MAX_TEXTURES=420 -DGL2_TEXTURE_SLOT_BYTES=65536u -DGL2_TEXTURE_ARENA_BYTES=12582912u -DGL2_MAX_TEXTURE_SIZE=256 -DGL2_MAX_PROGRAMS=5 \
   -DGL2_MAX_SHADERS=6 -DGL2_SHADER_SOURCE_BYTES=1024 -DGL2_FBO_SOFT_SIZE=16 -DGL2_BUFFER_BYTES=4096 -DGL2_MAX_BUFFERS=2
 gl_src := 2xSAI.cpp 3DMath.cpp CRC.cpp DepthBuffer.cpp F3D.cpp F3DCBFD.cpp F3DDKR.cpp F3DEX.cpp F3DEX2.cpp \
   F3DPD.cpp F3DWRUS.cpp GBI.cpp L3D.cpp L3DEX.cpp L3DEX2.cpp N64.cpp RDP.cpp RSP.cpp S2DEX.cpp S2DEX2.cpp \

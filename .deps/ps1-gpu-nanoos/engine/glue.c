@@ -103,6 +103,9 @@ static bool load_window(uint32_t pos) {
         memcpy(path + n, "/0000.bin", 10);
         for (unsigned i = 0; i < 4; ++i) path[n + 1 + i] = "0123456789abcdef"[(page >> (12 - 4 * i)) & 15];
         open_page = ps1_host_open(path);
+#ifdef NANO_EMU_ZERO_MISSING   /* NanoEmu: a chunk left out of the image reads as zeros (its open is logged) */
+        if (!open_page) { ++disc_errors; memset(cache, 0, sizeof cache); cached_plus_one = window + 1; cached_serial = 0; return true; }
+#endif
         if (!open_page) { ++disc_errors; errno = EIO; return false; }
         open_page_plus_one = page + 1;
     }
@@ -248,15 +251,22 @@ static bool environment(unsigned cmd, void *value) {
         /* dynarec speed: skip GTE flag and unused-register work, CPU stall timing and icache
            emulation, PS1 CPU at the default 57%. Self-modifying-code checks stay ON: without them
            Gran Turismo jumps into nothing on its Notice screen ("Compile at bogus memory address").
-           -DNANO_NO_SMC_CHECK brings the old hack back for testing. */
-#ifdef NANO_NO_SMC_CHECK
+           -DNANO_NO_SMC_CHECK brings the old hack back for testing.
+           Since then: per-store checks cost a lot of CPU (Crash 15 -> 9-13 fps), so the dynarec skips
+           them and instead drops all compiled code whenever the game flushes the PS1 instruction
+           cache (BIOS FlushCache or its own cache-isolate routine), as real code loaders must.
+           -DNANO_SMC_CHECK turns the per-store checks back on. */
+#if defined(NANO_NO_SMC_CHECK) || (defined(NANO_DRC) && !defined(NANO_SMC_CHECK))
         else if (!strcmp(v->key, "pcsx_rearmed_nosmccheck")) v->value = "enabled";
 #else
         else if (!strcmp(v->key, "pcsx_rearmed_nosmccheck")) v->value = "disabled";
 #endif
-        else if (!strcmp(v->key, "pcsx_rearmed_gteregsunneeded")) v->value = "enabled";
-        else if (!strcmp(v->key, "pcsx_rearmed_nogteflags")) v->value = "enabled";
-        else if (!strcmp(v->key, "pcsx_rearmed_nostalls")) v->value = "enabled";
+#ifndef NANO_DRC_HACKS_OFF   /* testing: -DNANO_DRC_HACKS_OFF=7 turns off bit0 gteregsunneeded, bit1 nogteflags, bit2 nostalls */
+#define NANO_DRC_HACKS_OFF 0
+#endif
+        else if (!strcmp(v->key, "pcsx_rearmed_gteregsunneeded")) v->value = NANO_DRC_HACKS_OFF & 1 ? "disabled" : "enabled";
+        else if (!strcmp(v->key, "pcsx_rearmed_nogteflags")) v->value = NANO_DRC_HACKS_OFF & 2 ? "disabled" : "enabled";
+        else if (!strcmp(v->key, "pcsx_rearmed_nostalls")) v->value = NANO_DRC_HACKS_OFF & 4 ? "disabled" : "enabled";
         else if (!strcmp(v->key, "pcsx_rearmed_icache_emulation")) v->value = "disabled";
         else if (!strcmp(v->key, "pcsx_rearmed_psxclock")) v->value = "57";   /* v21: back to default; 45 starved the game's own frame rate */
         else { v->value = NULL; return false; }
@@ -385,6 +395,7 @@ static const char *load_game(const char *image) {
     retro_set_controller_port_device(0, ds_on ? RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1) /* PCSX dualshock */
                                                : RETRO_DEVICE_JOYPAD);
     if (!retro_load_game(&game)) return disc_errors ? "disc read failed" : "PCSX refused the disc";
+
     ps1_host_mark("core: loaded");
     period = retro_get_region() == RETRO_REGION_PAL ? 20000 : 16683;
     return NULL;
@@ -393,7 +404,13 @@ void ps1_core_frame(unsigned pad) {
     static unsigned n; keys = pad;
     char m[48];
     if (n < 12) { snprintf(m, sizeof m, "core: frame %u", n + 1); ps1_host_mark(m); }
+#ifdef PS1_BIOS_TRACE
+    if (n == 1) { extern void ps1_core_bios_trace_install(void); ps1_core_bios_trace_install(); }
+#endif
     retro_run();
+#ifdef PS1_CPU_REPORT
+    { extern void ps1_core_cpu_sample(void); ps1_core_cpu_sample(); }
+#endif
     if (n < 12) { snprintf(m, sizeof m, "core: frame %u done", n + 1); ps1_host_mark(m); }
     ++n;
 }
@@ -440,6 +457,58 @@ void ps1_core_stats(uint32_t out[8]) {
     out[0] = video_frames; out[1] = has_picture; out[2] = disc_windows; out[3] = disc_us;
     out[4] = disc_errors; out[5] = audio_drops; out[6] = card_changes; out[7] = index_file.length;
 }
+#ifdef PS1_CPU_REPORT   /* NanoEmu only: where the PS1 CPU is (psxRegs words: GPR 0-33, CP0 34-65, pc 130, cycle 132) */
+extern uint32_t psxRegs[];
+static uint32_t cpu_snap[16], cpu_ring[16], cpu_rn;
+void ps1_core_cpu_sample(void) {   /* after each retro_run: ring of frame-end PCs, and the first reserved-instruction fault */
+    const uint32_t *r = psxRegs; uint32_t pc = r[130];
+    if (cpu_ring[(cpu_rn - 1u) & 15u] != pc) cpu_ring[cpu_rn++ & 15u] = pc;
+    if (!cpu_snap[0] && (r[34 + 13] >> 2 & 31u) == 10u) {
+        cpu_snap[0] = pc; cpu_snap[1] = r[34 + 14]; cpu_snap[2] = r[31]; cpu_snap[3] = r[29];
+        for (unsigned i = 0; i < 12; ++i) cpu_snap[4 + i] = cpu_ring[(cpu_rn - 12u + i) & 15u];
+    }
+}
+void ps1_core_cpu_snap(uint32_t out[16]) { memcpy(out, cpu_snap, sizeof cpu_snap); }
+#ifdef PS1_JUMP_TRACE   /* with -Wl,--wrap=ndrc_get_addr_ht: the dynarec's indirect-jump lookups, last 64 distinct */
+static uint32_t jt[64], jt_n, jt_snap[64], jt_snapped;
+void *__real_ndrc_get_addr_ht(uint32_t vaddr, void *ht);
+void *__wrap_ndrc_get_addr_ht(uint32_t vaddr, void *ht) {
+    if (jt[(jt_n - 1u) & 63u] != vaddr) jt[jt_n++ & 63u] = vaddr;
+    if (!jt_snapped && vaddr == PS1_JUMP_TRACE) { jt_snapped = 1; for (unsigned i = 0; i < 64; ++i) jt_snap[i] = jt[(jt_n + i) & 63u]; }
+    return __real_ndrc_get_addr_ht(vaddr, ht);
+}
+void ps1_core_jumps(uint32_t out[64]) { memcpy(out, jt_snapped ? jt_snap : jt, sizeof jt); }
+#endif
+#ifdef PS1_BIOS_TRACE   /* HLE BIOS calls (selected A/B entries), last 32: type<<8|call, ra, a0, a1 */
+extern void (*biosA0[256])(void), (*biosB0[256])(void);
+static uint32_t bt[32][4], bt_n;
+static void (*bt_orig[2][256])(void);
+static void bt_log(unsigned id) { const uint32_t *r = psxRegs; uint32_t *e = bt[bt_n++ & 31u]; e[0] = id; e[1] = r[31]; e[2] = r[4]; e[3] = r[5];
+#ifdef PS1_JUMP_TRACE   /* interleave: the BIOS call and its ra, in jump order */
+    if (!jt_snapped) { jt[jt_n++ & 63u] = 0xb0000000u | id; jt[jt_n++ & 63u] = r[31]; }
+#endif
+}
+#define BTW(t, c) static void bt_##t##_##c(void) { bt_log((t) << 8 | 0x##c); bt_orig[t][0x##c](); }
+BTW(0, 41) BTW(0, 42) BTW(0, 43) BTW(0, 44) BTW(0, 51) BTW(0, 9f) BTW(0, a0) BTW(0, a4) BTW(0, a5) BTW(0, a6) BTW(0, 3f)
+BTW(1, 32) BTW(1, 33) BTW(1, 34) BTW(1, 36) BTW(1, 42) BTW(1, 43) BTW(1, 08) BTW(1, 0c) BTW(1, 0d) BTW(1, 18)
+#define BTI(t, c, tab) if (tab[0x##c]) { bt_orig[t][0x##c] = tab[0x##c]; tab[0x##c] = bt_##t##_##c; }
+void ps1_core_bios_trace_install(void) {
+    BTI(0, 41, biosA0) BTI(0, 42, biosA0) BTI(0, 43, biosA0) BTI(0, 44, biosA0) BTI(0, 51, biosA0) BTI(0, 9f, biosA0) BTI(0, a0, biosA0) BTI(0, a4, biosA0) BTI(0, a5, biosA0) BTI(0, a6, biosA0) BTI(0, 3f, biosA0)
+    BTI(1, 32, biosB0) BTI(1, 33, biosB0) BTI(1, 34, biosB0) BTI(1, 36, biosB0) BTI(1, 42, biosB0) BTI(1, 43, biosB0) BTI(1, 08, biosB0) BTI(1, 0c, biosB0) BTI(1, 0d, biosB0) BTI(1, 18, biosB0)
+}
+void ps1_core_bios(uint32_t out[128]) { for (unsigned i = 0; i < 32; ++i) memcpy(out + 4 * i, bt[(bt_n + i) & 31u], 16); }
+#endif
+void ps1_core_cpu(uint32_t out[16]) {
+    const uint32_t *r = psxRegs; uint32_t pc = r[130];
+    const uint8_t *ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+    out[0] = pc; out[1] = r[34 + 14]; out[2] = r[31]; out[3] = r[29]; out[4] = r[2]; out[5] = r[4]; out[6] = r[34 + 12]; out[7] = r[34 + 13];
+#ifdef PS1_PEEK   /* testing: 4 words at PS1_PEEK and 4 at PS1_PEEK2 instead of 8 at pc */
+    for (unsigned i = 0; i < 8; ++i) { uint32_t a = ((i < 4 ? PS1_PEEK : PS1_PEEK2) & 0x1ffffcu) + 4u * (i & 3u); out[8 + i] = ram && a < 0x200000u ? *(const uint32_t *)(ram + a) : 0u; }
+#else
+    for (unsigned i = 0; i < 8; ++i) { uint32_t a = (pc & 0x1ffffcu) + 4u * i; out[8 + i] = ram && a < 0x200000u ? *(const uint32_t *)(ram + a) : 0u; }
+#endif
+}
+#endif
 
 #ifdef NANO_DRC
 /* ari64 host hooks. One flat address space: "mapping" is a page-aligned heap block
@@ -447,6 +516,19 @@ void ps1_core_stats(uint32_t out[8]) {
 #include <stdlib.h>
 #include <sys/mman.h>
 uint32_t ps1_drc_bytes, ps1_drc_flushes;
+#ifdef NANO_DRC
+/* linked with -Wl,--wrap=new_dyna_pcsx_mem_isolate: the game flushed the PS1 icache (cache isolated,
+   then back): code may have been written by CPU stores, which the dynarec no longer checks per store */
+uint32_t ps1_icache_flushes;
+void __real_new_dyna_pcsx_mem_isolate(int enable);
+void new_dynarec_invalidate_all_pages(void);
+void __wrap_new_dyna_pcsx_mem_isolate(int enable) {
+    __real_new_dyna_pcsx_mem_isolate(enable);
+#if !defined(NANO_SMC_CHECK) && !defined(NANO_NO_SMC_CHECK)
+    if (!enable) { new_dynarec_invalidate_all_pages(); ++ps1_icache_flushes; }
+#endif
+}
+#endif
 /* The dynarec is set up twice (before and after the disc is parsed) and maps a 4 MB
    translation cache each time; PCSX then callocs 8 MB of lookup tables (LUTs). The heap
    (SDK v13: 10.25 MB main region + 0.75 MB tail + 4.1 MB HEAP2) only fits both when the

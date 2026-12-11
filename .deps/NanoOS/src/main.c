@@ -236,6 +236,7 @@ static char ld_title[32] = "NanoOS";   /* v33: a chained image's title (struct n
  * chained: the front end painted the screen, only the bar at ld_y is ours. The panel buffer
  * is portrait (240 wide), so these write it directly. */
 static unsigned ld_mode;
+#include "arcade_splash.h"
 static void pbar(unsigned y, unsigned pct, uint32_t track, uint32_t fill) {
     uint32_t *b = lcd_back();
     int w = 160 * (int)(pct > 100 ? 100 : pct) / 100;
@@ -253,9 +254,14 @@ static void loading(unsigned pct, const char *hint) {
         lcd_present();
         return;
     }
-    if (ld_mode == 1) {
-        lcd_clear(0xff0b0b0du);
-        pbar(330, pct / 2, 0x353537u, 0xffffffu);
+    if (ld_mode == 1) {   /* the launcher's picture: Arcade's start screen art (arcade_splash.h) */
+        lcd_clear(0xff000000u | SPLASH_BG);
+        uint32_t *b = lcd_back() + SPLASH_Y0 * LCD_PANEL_WIDTH, *e = lcd_back() + SPLASH_Y1 * LCD_PANEL_WIDTH;
+        for (unsigned i = 0; i < SPLASH_RUNS && b < e; ++i) {
+            uint32_t w = splash_runs[i], c = 0xff000000u | (w & 0xffffffu);
+            for (unsigned n = (w >> 24) + 1; n-- && b < e;) *b++ = c;
+        }
+        pbar(SPLASH_BAR_Y, pct / 2, 0x353537u, 0xffffffu);
         lcd_present();
         return;
     }

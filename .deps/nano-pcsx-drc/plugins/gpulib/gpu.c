@@ -305,6 +305,9 @@ static noinline void get_gpu_info(struct psx_gpu *gpu, uint32_t data)
 // double, for overdraw/overscan guard + at least 1 page before
 #define VRAM_SIZE ((1024 * 512 * 2 * 2) + max(VRAM_ALIGN, 4096))
 
+// VRAM row pitch in pixels (gpu_vram.h), for code outside the library (NanoOS MBX renderer)
+const unsigned gpulib_vram_pitch = VRAM_PITCH;
+
 // vram ptr received from mmap/malloc/alloc (will deallocate using this)
 static uint16_t *vram_ptr_orig = NULL;
 

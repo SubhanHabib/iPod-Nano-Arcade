@@ -6,6 +6,7 @@
  */
 
 #include "arm_features.h"
+#include "../gpulib/gpu_vram.h"   /* VRAM_PITCH_B: VRAM row stride in bytes */
 
 .syntax unified
 .text
@@ -170,7 +171,7 @@ FUNCTION(gpu_fill_asm): @ (void *d, u32 rgbx2, u32 w, u32 h)
     mov     r10,r1
     mov     r11,r1
     mov     r12,r1
-    add     r4, r0, #2048
+    add     r4, r0, #VRAM_PITCH_B
     mov     r5, r2
 0:
     subs    r2, r2, #8
@@ -179,7 +180,7 @@ FUNCTION(gpu_fill_asm): @ (void *d, u32 rgbx2, u32 w, u32 h)
 
     subs    r3, r3, #1
     mov     r0, r4
-    add     r4, r4, #2048
+    add     r4, r4, #VRAM_PITCH_B
     mov     r2, r5
     bgt     0b
 
@@ -222,7 +223,7 @@ FUNCTION(\name):
     mov     r7, r2                 @ save w
 0:
     ldrh    r8, [r0]
-    pld_    r0, #2048
+    pld_    r0, #VRAM_PITCH_B
     tst     r0, #2
     beq     1f
     sub     r2, #1
@@ -256,7 +257,7 @@ FUNCTION(\name):
     strhne  r8, [r0], #2
     subs    r3, r3, #1
     mov     r2, r7                 @ w
-    add     r0, r0, #2048
+    add     r0, r0, #VRAM_PITCH_B
     sub     r0, r0, r7, lsl #1
     bgt     0b
 
@@ -287,14 +288,14 @@ FUNCTION(sprite_4bpp_x16_asm):
 
 0:
     ldmia   r1, {r4,r5}
-    pld_    r1, #2048
+    pld_    r1, #VRAM_PITCH_B
     do_4x_4bpp r4, 0,  0
     do_4x_4bpp r4, 16, 8
     do_4x_4bpp r5, 0,  16
     do_4x_4bpp r5, 16, 24
     subs    r3, r3, #1
-    add     r0, r0, #2048
-    add     r1, r1, #2048
+    add     r0, r0, #VRAM_PITCH_B
+    add     r1, r1, #VRAM_PITCH_B
     bgt     0b
 
     ldmfd   sp!, {r4-r8,pc}
@@ -322,7 +323,7 @@ FUNCTION(sprite_4bpp_x16_asm):
     mov     r11, r1            @ saved_src
     ldr     r2, [r3, #0x04]    @ pal
 11: @ line_loop:
-    pld_    r11, #2048
+    pld_    r11, #VRAM_PITCH_B
     ands    r6, r5, #(7 >> \is8bpp)
     mov     r0, r10
     mov     r1, r11
@@ -337,8 +338,8 @@ FUNCTION(sprite_4bpp_x16_asm):
     bne     14f @ fractional_w
 13: @ eol:
     subs    r5, r5, #0x100
-    add     r10, r10, #2048
-    add     r11, r11, #2048
+    add     r10, r10, #VRAM_PITCH_B
+    add     r11, r11, #VRAM_PITCH_B
     bpl     11b @ line_loop
     ldmfd   sp!, {r4-r11,pc}
 14: @ fractional_w:
@@ -448,7 +449,7 @@ FUNCTION(\name):
     add     r9, r1, r10, lsr #1
 .elseif \bpp == 8
     add     r9, r1, r10
-    pld_    r9, #2048
+    pld_    r9, #VRAM_PITCH_B
 .endif
 0:
 .if \bpp == 4
@@ -505,8 +506,8 @@ FUNCTION(\name):
     strh    r12,[r0, #-2]
     b       0b
 1:
-    add     r0, r0, #2048
-    add     r1, r1, #2048
+    add     r0, r0, #VRAM_PITCH_B
+    add     r1, r1, #VRAM_PITCH_B
     sub     r0, r0, r6, lsr #15    @ dst
     sub     r10,r10,r6, lsr #16    @ u
     mov     r3, r6                 @ (w << 16) | u_mask
@@ -551,7 +552,7 @@ FUNCTION(sprite_driver_16bpp_asm):
     sub     r5, r5, #1         @ h-1
 3: @ line_loop:
     tst     r1, #2
-    pld_    r1, #2048
+    pld_    r1, #VRAM_PITCH_B
     mov     r2, r6             @ w
     beq     0f
 2: @ 1pix:
@@ -580,8 +581,8 @@ FUNCTION(sprite_driver_16bpp_asm):
 1:
     adds    r2, r2, #4
     bne     2b @ 1pix
-    add     r0, r0, #2048
-    add     r1, r1, #2048
+    add     r0, r0, #VRAM_PITCH_B
+    add     r1, r1, #VRAM_PITCH_B
     subs    r5, r5, #1
     sub     r0, r0, r6, lsl #1 @ dst
     sub     r1, r1, r6, lsl #1
@@ -624,7 +625,7 @@ FUNCTION(\name):
 0:
     ldrh    r3, [r0]
     tst     r0, #2
-    pld_    r0, #2048
+    pld_    r0, #VRAM_PITCH_B
     beq     1f
     sub     r2, #1
 .if \semit == 0
@@ -889,13 +890,16 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count[, u32 dv])
 
     @ no_vinc:
     and     lr, r7, r6, lsr #(24-10)
+#if NANO_VRAM_PAD
+    add     lr, lr, lr, lsr #5    @ texture row<<10 -> row*VRAM_PITCH (padded rows)
+#endif
     and     r7, r4, r6, lsl #10
     add     r1, r1, lr, lsl #1
     mov     r7, r7, lsr #(13 - (\bpp / 8 * 3))
     mov     r6, r6, lsl #10
 #ifdef HAVE_ARMV6
     add     r12,r1, r7, lsl #(2 - (\bpp / 8 * 2))
-    pld_    r12,#2048          @ next line
+    pld_    r12,#VRAM_PITCH_B          @ next line
 #endif
 0:
 .if \light || \semit >= 0  @ else this is done before branching
@@ -962,6 +966,9 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count[, u32 dv])
     mov     r8, r12               @ v_inc
     @ load the first texel:
     and     lr, r7, r6, lsr #(24-10) @ l_v & (l_v_msk=mask_v00u>>14)
+#if NANO_VRAM_PAD
+    add     lr, lr, lr, lsr #5    @ texture row<<10 -> row*VRAM_PITCH (padded rows)
+#endif
     and     r12,r4, r6, lsl #10
     add     lr, r1, lr, lsl #1
     mov     r12,r12,lsr #(13 - (\bpp / 8 * 3))
@@ -979,6 +986,9 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count[, u32 dv])
 .endif
     @ calculate the next load
     and     lr, r7, r6, lsr #(24-10) @ l_v & (l_v_msk=mask_v00u>>14)
+#if NANO_VRAM_PAD
+    add     lr, lr, lr, lsr #5    @ texture row<<10 -> row*VRAM_PITCH (padded rows)
+#endif
     and     r12,r4, r6, lsl #10
     add     lr, r1, lr, lsl #1
 .if \bpp == 4
@@ -1098,6 +1108,9 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count, u32 dv)
     stmia   sp, {r7-r9}           @ save gr16_inc, b16_inc, mask_v00u
     @ load the first texel:
     and     lr, r5, r9, lsr #(24-10) @ l_v & (l_v_msk=mask_v00u>>14)
+#if NANO_VRAM_PAD
+    add     lr, lr, lr, lsr #5    @ texture row<<10 -> row*VRAM_PITCH (padded rows)
+#endif
     and     r12,r4, r9, lsl #10
     add     lr, r1, lr, lsl #1
     mov     r12,r12,lsr #13
@@ -1114,6 +1127,9 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count, u32 dv)
     bmi     1f @ done
     @ prepare for the next texel load/preload:
     and     lr, r5, r9, lsr #(24-10) @ l_v & (l_v_msk=mask_v00u>>14)
+#if NANO_VRAM_PAD
+    add     lr, lr, lr, lsr #5    @ texture row<<10 -> row*VRAM_PITCH (padded rows)
+#endif
     and     r12,r4, r9, lsl #10
     add     lr, r1, lr, lsl #1
     mov     r12,r12,lsr #13

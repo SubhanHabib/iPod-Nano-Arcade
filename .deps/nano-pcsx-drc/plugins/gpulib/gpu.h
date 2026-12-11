@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "../../include/compiler_features.h"
+#include "gpu_vram.h"
 
 //#define RAW_FB_DISPLAY
 
@@ -160,7 +161,7 @@ void vout_blank(struct psx_gpu *gpu);
 void vout_set_config(const struct rearmed_cbs *config);
 
 // helpers
-#define VRAM_MEM_XY(vram_, x, y) &vram_[(y) * 1024 + (x)]
+#define VRAM_MEM_XY(vram_, x, y) &vram_[VRAM_OFS(x, y)]
 
 int  do_vram_copy_pre(struct psx_gpu *gpu, const uint32_t *params, int *cpu_cycles);
 int  do_vram_copy(uint16_t *vram, const uint32_t *ex_regs, const uint32_t *params);

@@ -34,7 +34,7 @@ plugins/gpulib/gpu.o: $(DRC)drc.mk
 frontend/libretro-nano.c: frontend/libretro.c $(PORT)/scanout.patch $(DRC)drc.mk
 	patch -s -o $@ $< < $(PORT)/scanout.patch
 	perl -pi -e 's/^   bgr_to_fb_func \*bgr_to_fb = pl_rearmed_cbs.cspace_blit;/   { extern int nano_gl_mode; extern void nano_gl_flip(void); if (nano_gl_mode) { nano_gl_flip(); vout_fb_dirty = 1; return; } }\n$$&/' $@
-frontend/libretro.o: frontend/libretro-nano.c $(DRC)drc.mk
+frontend/libretro.o: frontend/libretro-nano.c plugins/gpulib/gpu_vram.h $(DRC)drc.mk
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DHAVE_NO_LANGEXTRA -c frontend/libretro-nano.c -o $@
 libpcsxcore/psxinterpreter-nano.c: libpcsxcore/psxinterpreter.c $(PORT)/cpu-slice.patch
 	patch -s -o $@ $< < $(PORT)/cpu-slice.patch

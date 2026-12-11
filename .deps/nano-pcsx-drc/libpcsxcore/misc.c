@@ -36,6 +36,7 @@
 #include "database.h"
 #include "zlib_wrapper.h"
 #include "revision.h"
+#include "../plugins/gpulib/gpu_vram.h"
 
 #ifdef USE_LIBRETRO_VFS
 #include <streams/file_stream_transforms.h>
@@ -848,7 +849,14 @@ int SaveState(const char *file) {
 	memset(u.gpu_hdr.ulControl, 0, sizeof(u.gpu_hdr.ulControl));
 	GPU_freeze(1, &u.gpu_hdr, &vram);
 	SaveFuncs.write(f, &u.gpu_hdr, sizeof(u.gpu_hdr));
-	SaveFuncs.write(f, vram, 1024*512*2);
+	// stored unpadded (1024x512) whatever the VRAM row pitch (gpu_vram.h)
+	if (VRAM_PITCH == 1024)
+		SaveFuncs.write(f, vram, 1024*512*2);
+	else {
+		int y;
+		for (y = 0; y < 512; y++)
+			SaveFuncs.write(f, vram + y * VRAM_PITCH, 1024*2);
+	}
 
 	// spu
 	SPU_freeze(1, &u.spu_hdr, &spuram, u.spu_part2, psxRegs.cycle);
@@ -960,7 +968,13 @@ int LoadState(const char *file) {
 	SaveFuncs.read(f, &u.gpu_hdr, sizeof(u.gpu_hdr));
 	GPU_freeze(0, &u.gpu_hdr, &vram);
 	assert(vram);
-	SaveFuncs.read(f, vram, 1024*512*2);
+	if (VRAM_PITCH == 1024)
+		SaveFuncs.read(f, vram, 1024*512*2);
+	else {
+		int y;
+		for (y = 0; y < 512; y++)
+			SaveFuncs.read(f, vram + y * VRAM_PITCH, 1024*2);
+	}
 	gpuSyncPluginSR();
 
 	// spu

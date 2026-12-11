@@ -13,6 +13,7 @@
 #include "stdlib.h"
 #include "gameabi.h"
 #include "ui.h"
+#include "start_art.h"
 #include "library.h"
 
 #define ARCADE_VERSION "1.0"
@@ -629,26 +630,33 @@ static void present(void) {
 
 /* the start screen (arcade-mock/v2/loading.html #a): the app's tile, "Arcade", what was found
  * so far, the bar. The kernel showed this background and bar up to 50 % while loading Arcade. */
+/* the kernel's pbar() (NanoOS main.c) pixel for pixel, so the bar does not change shape when the
+ * kernel takes over (a launch) or hands back (the start screen): x 40..199, 5 rows, the first
+ * and last row one pixel shorter at each end */
 static void bar(int y, int pct, uint32_t track, uint32_t fillc) {
-    rrect(40, y, 200, y + 5, 2, track);
-    if (pct > 0) rrect(40, y, 40 + 160 * (pct > 100 ? 100 : pct) / 100, y + 5, 2, fillc);
+    int w = 160 * (pct < 0 ? 0 : pct > 100 ? 100 : pct) / 100;
+    for (int r = 0; r < 5; ++r) {
+        int in = r == 0 || r == 4, xf = 40 + w - in;
+        if (xf < 40 + in) xf = 40 + in;
+        if (xf > 200 - in) xf = 200 - in;
+        fill(40 + in, y + r, xf, y + r + 1, fillc);
+        fill(xf, y + r, 200 - in, y + r + 1, track);
+    }
 }
 static void start_screen(int pct) {
     uint32_t t = A->usec();
     while (!A->lcd_ready() && A->usec() - t < 100000u) A->lcd_service();
     fb = A->lcd_back(); noclip();
     fill(0, 0, UW, UH, BG);
-    rrect(72, 132, 168, 228, 24, GROUP);
-    const ar_art *a = sil_cover[SIL_JOY];
-    sil(a, 120 - a->w / 2, 180 - a->h / 2);
-    text_c(&F30B, 120, 228 + 16 - 4, "Arcade", 0xffffff, 0);
+    start_art();   /* the same picture the launcher and the kernel showed (tools/mksplash.c) */
     int nc = 0; for (int i = 0; i < NCON; ++i) nc += con_count[i] > 0;
-    char t1[24], t2[24], s[56];
-    count_text(nc, "console", "consoles", t1); count_text(ngames, "game", "games", t2);
-    strcpy(s, t1); strcat(s, " \x01 "); strcat(s, t2);
-    text_c(&F11, 120, 228 + 16 + 34, s, GREY, 0);
-    bar(330, pct, 0x353537, 0xffffff);
-    text_c(&F10, 120, 346 - 2, "Finding games\x05", FOOT, 0);
+    if (nc) {   /* what was found so far; nothing until the first game, so no "0 games" */
+        char t1[24], t2[24], s[56];
+        count_text(nc, "console", "consoles", t1); count_text(ngames, "game", "games", t2);
+        strcpy(s, t1); strcat(s, " \x01 "); strcat(s, t2);
+        text_c(&F11, 120, 228 + 16 + 34, s, GREY, 0);
+    }
+    bar(START_BAR_Y, pct, 0x353537, 0xffffff);
     if (A->dcache_clean) A->dcache_clean();
     A->lcd_present(); A->lcd_service();
 #ifdef ARCADE_EMU_SCRIPT

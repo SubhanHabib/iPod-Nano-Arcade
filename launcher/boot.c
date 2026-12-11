@@ -76,12 +76,26 @@ static int s_progress;                 /* 0..40: the launcher's share of the bar
 #define LS_FILL    0x4a90d9u           /* filled bar (mid accent blue) */
 #endif
 #define LS_ERR     0xff8a80u           /* error text */
+#ifdef ARCADE_SPLASH
+/* Arcade: the front end's start screen (its tile, joystick and "Arcade", arcade_splash.h,
+ * made by arcade-nanoos/tools/mksplash.c) with its bar. The kernel shows the same picture
+ * and carries the bar on; the front end then draws it again and finishes the bar. The
+ * texture covers screen rows SPLASH_Y0..SPLASH_Y0+TEX_H-1 of the 240x432 portrait screen. */
+#include "../.deps/NanoOS/src/arcade_splash.h"
+#define TEX_W      256
+#define TEX_H      256
+#define BAR_W      160                 /* x 40..200 on the 240 wide screen: the kernel's pbar() */
+#define BAR_H      5
+#define BAR_ROW    (SPLASH_BAR_Y - SPLASH_Y0)
+#define TEX_X0     ((TEX_W - SPLASH_W) / 2)   /* texture column of screen column 0 */
+#else
 #define TEX_W      256
 #define TEX_H      96
 #define BAR_W      176                 /* bar: BAR_W x BAR_H, centred on the screen */
 #define BAR_H      6
 #define BAR_ROW    45                  /* texture rows BAR_ROW..BAR_ROW+BAR_H-1 */
 #define BAR_MID    48                  /* texture row placed at the screen centre */
+#endif
 static uint16_t s_tex[TEX_W * TEX_H] __attribute__((aligned(32)));
 static GLuint s_texid;
 static int s_tex_key = -1;             /* progress (or 1000 + error) s_tex was built for */
@@ -415,6 +429,42 @@ static int line_len(const char *s, int max)
     if (s[n] && s[n] != '\n' && brk) n = brk;
     return n;
 }
+#ifdef ARCADE_SPLASH
+static void build_tex(void)
+{
+    tex_rect(0, 0, TEX_W, TEX_H, SPLASH_BG);
+    int px = 0, row = 0;
+    for (unsigned i = 0; i < SPLASH_RUNS && row < TEX_H; ++i) {
+        uint32_t w = splash_runs[i];
+        uint16_t v = rgb565(w & 0xffffffu);
+        for (unsigned n = (w >> 24) + 1; n--;) {
+            s_tex[row * TEX_W + TEX_X0 + px] = v;
+            if (++px == SPLASH_W) { px = 0; if (++row == TEX_H) break; }
+        }
+    }
+    if (s_err) {                                         /* error text instead of the bar */
+        const char *e = s_err;
+        int r = BAR_ROW - 8, lines = 0;
+        while (*e && lines < 5) {
+            int n = line_len(e, 30);
+            tex_text(e, n, r, 1, LS_ERR);
+            e += n;
+            while (*e == ' ' || *e == '\n') e++;
+            r += 10; lines++;
+        }
+        if (lines < 5) tex_text("Press Home to go back.", 22, r + 3, 1, LS_DIM);
+        return;
+    }
+    /* the kernel's pbar(): 5 rows, the first and last one pixel shorter at each end; the
+       launcher's 0..40 % is the first 0..20 % of the bar (the kernel shows pct / 2 too) */
+    int fw = BAR_W * (s_progress / 2) / 100, x0 = TEX_X0 + 40;
+    for (int r = 0; r < BAR_H; ++r) {
+        int in = r == 0 || r == BAR_H - 1;
+        for (int x = in; x < BAR_W - in; ++x)
+            s_tex[(BAR_ROW + r) * TEX_W + x0 + x] = rgb565(x < fw - in ? LS_FILL : LS_TRACK);
+    }
+}
+#else
 static void build_tex(void)
 {
     tex_rect(0, 0, TEX_W, TEX_H, LS_BG);
@@ -445,6 +495,7 @@ static void build_tex(void)
     tex_rect(bx, BAR_ROW, BAR_W * s_progress / 100, BAR_H, LS_FILL);
     tex_text("Loading...", 10, BAR_ROW + BAR_H + 11, 1, LS_DIM);
 }
+#endif
 static void draw_screen(int w, int h)
 {
     glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glDisable(GL_DEPTH_TEST);
@@ -472,7 +523,11 @@ static void draw_screen(int w, int h)
     GLfloat u0 = (GLfloat)((TEX_W - vw) / 2) / TEX_W, u1 = u0 + (GLfloat)vw / TEX_W;
     static const GLfloat xy[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
     GLfloat uv[] = { u0, 1, u1, 1, u0, 0, u1, 0 };
+#ifdef ARCADE_SPLASH
+    glViewport((w - vw) / 2, h - (h - 432) / 2 - SPLASH_Y0 - TEX_H, vw, TEX_H);
+#else
     glViewport((w - vw) / 2, h / 2 - (TEX_H - BAR_MID), vw, TEX_H);
+#endif
     glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
     glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
     glColor4f(1, 1, 1, 1); glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, s_texid);

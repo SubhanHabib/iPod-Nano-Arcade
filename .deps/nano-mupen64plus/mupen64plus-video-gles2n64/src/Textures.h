@@ -29,6 +29,13 @@ struct CachedTexture
 
     CachedTexture   *lower, *higher;
     u32     lastDList;
+#ifdef NANO_GL
+    /* NanoOS: the GL parameters last set on this texture object (0 = not set yet), so calls
+     * that change nothing are skipped (see TextureCache_Param), and the crc index chain */
+    GLint   glParam[4];
+    CachedTexture   *hnext;
+    u32     indexed;
+#endif
 
 };
 
@@ -88,6 +95,11 @@ void TextureCache_MoveToTop( CachedTexture *newtop );
 void TextureCache_Remove( CachedTexture *texture );
 void TextureCache_RemoveBottom();
 void TextureCache_Init();
+#ifdef NANO_GL
+void TextureCache_Bind( u32 unit, CachedTexture *texture );
+void TextureCache_Forget( u32 unit );
+void TextureCache_Param( u32 unit, GLenum pname, GLint value );
+#endif
 void TextureCache_Destroy();
 void TextureCache_Update( u32 t );
 void TextureCache_ActivateTexture( u32 t, CachedTexture *texture );

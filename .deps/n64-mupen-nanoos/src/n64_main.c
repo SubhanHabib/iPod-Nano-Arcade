@@ -243,11 +243,44 @@ static void draw_controls(uint32_t *fb) {
     pad_src = n64_picture;
     gk.draw_extra = draw_stick;
     gk.extra_key = (uint32_t)stick_on | (uint32_t)(stick_x & 0xff) << 1 | (uint32_t)(stick_y & 0xff) << 9;
+    ap_pic_x0 = OX; ap_pic_x1 = OX + 320;   /* pad_base is black outside the picture */
     gk_controls(fb, held, pad_base);
 }
-static void debug_switch(int on) { (void)on; }   /* Debug info: the speed page on exit */
+#if N64_GL
+/* the GL runtime's own per-draw profile (gl2api.c gl2_prof): on only with Debug info, shown as line 4 */
+extern uint32_t (*gl2_prof_clock)(void); extern uint32_t gl2_prof[8];
+static uint32_t prof_clock(void) { return A->usec(); }
+#endif
+static void debug_switch(int on) {   /* Debug info: the speed page on exit, and the GL profile */
+#if N64_GL
+    gl2_prof_clock = on ? prof_clock : 0;
+#else
+    (void)on;
+#endif
+}
 
 /* ---------- picker: every .z64 / .v64 / .n64 in /Data/N64 ---------- */
+#ifndef N64_ARENA_SMALL
+#define N64_ARENA_SMALL 0
+#endif
+#ifndef N64_ALIAS_READBACK
+#define N64_ALIAS_READBACK 0
+#endif
+#ifndef N64_CPU_PICTURE
+#define N64_CPU_PICTURE 0
+#endif
+#ifndef N64_MK64_FIX
+#define N64_MK64_FIX 0
+#endif
+#ifndef N64_NEVER_SOFT
+#define N64_NEVER_SOFT 0
+#endif
+#ifndef N64_RDRAM_ARENA
+#define N64_RDRAM_ARENA 0
+#endif
+#ifndef N64_NEAR_CLIP
+#define N64_NEAR_CLIP 0
+#endif
 #define DIR "/Data/N64"
 #define MAXG 40
 static char files[MAXG][100];
@@ -314,7 +347,7 @@ int nano_example_main(const struct nanoos_api *api) {
     A = api;
     ui_init(api, UI_N64);
     gk_init(api, "Nintendo 64", 0);   /* no sound in this port: nothing to silence */
-    gk.on_debug = debug_switch;
+    gk.on_debug = debug_switch; debug_switch(gk.debug);
     fault_install();
     text("NANOOS N64 build " __DATE__ " " __TIME__);
     if (nano_app_init(api) != 0) { text("\nN64 FAIL init\n"); publish(); return 1; }
@@ -359,18 +392,31 @@ int nano_example_main(const struct nanoos_api *api) {
     /* graphics on the MBX unless /Data/N64/SOFTRDP exists (software RDP fallback) */
     { nano_file_t *f = nano_fs_open(DIR "/SOFTRDP"); n64_gpu = f == 0; soft_file = f != 0; if (f) nano_fs_close(f); }
     n64_lcd_back = A->lcd_back;
+    if (NGAME_API_TABLE(A) >= 20u) n64_mbx_timings = A->mbx_timings;
 #endif
     text(n64_gpu ? "\nVIDEO gpu (gles2n64 HLE)" : "\nVIDEO soft (rokuyon)");
 #ifdef GL2_TEXTURE_ARENA_BYTES
     /* 8 MB RDRAM (Expansion Pak: DK64, Majora, Perfect Dark need it) in the game GPU arena
        past the GL textures and the 3 EGL queue buffers, up to the EGL target at 0x09f00000,
        used through the kernel's cached alias (v28+). Without it: 4 MB in the heap. */
+    /* Only the games that need it (header ID at 0x3c: DO, ZS, PD): with 8 MB in the arena
+       for every game, RR64 lost the GPU on the device (rec 8, rc -3/2). Others keep 4 MB
+       in the heap as before. */
     if (NGAME_API_TABLE(A) >= 28u && (A->flags & NGAME_API_MMU)) {
         uintptr_t base = ((0x08a00000u + GL2_TEXTURE_ARENA_BYTES + 0x7ffffu) & ~(uintptr_t)0x7ffffu) + 3u * 0x80000u;
-        if (base + (8u << 20) <= 0x09f00000u) {
-            n64_gpu_alias = 0x40000000u;
+        uint8_t h[8] = {0}, id[8];
+        nano_fs_pread(cart, 0x38, h, 8);
+        for (unsigned i = 0; i < 8; ++i) id[i] = h[cart_swap == 1 ? i ^ 1u : cart_swap == 2 ? i ^ 3u : i];
+        int need8 = (id[4] == 'D' && id[5] == 'O') || (id[4] == 'Z' && id[5] == 'S') || (id[4] == 'P' && id[5] == 'D');
+        n64_gpu_alias = 0x40000000u;
+        /* With the 12 MB texture arena the 8 MB reach past 0x09f00000, over the EGL static
+           target: that is only drawn for pbuffer surfaces and FBO passes, and nano_ogl draws
+           to the window surface (the queue buffers) and has no FBOs. */
+        if (need8 && base + (8u << 20) <= 0x0a000000u) {
             n64_ram_ext = (uint8_t *)(base + n64_gpu_alias); n64_ram_bytes = 8u << 20;
         }
+        /* N64_RDRAM_ARENA: the 4 MB games too (the heap it frees holds the 8 MB dynarec cache) */
+        else if (N64_RDRAM_ARENA && base + (4u << 20) <= 0x09f00000u) n64_ram_ext = (uint8_t *)(base + n64_gpu_alias);
     }
 #endif
     text("\nRDRAM bytes/at "); word(n64_ram_bytes); word((uint32_t)(uintptr_t)n64_ram_ext);
@@ -420,8 +466,9 @@ int nano_example_main(const struct nanoos_api *api) {
     uint32_t s_emu = 0, s_draw = 0, s_rsp = 0, s_rdp = 0, s_vi = 0, split[5] = {0};
     static char split_line[64];
     /* second Debug line: which video path and why, clock, CPU core mode, GPU trouble counters */
-    static char diag_line[80], gl_line[80];
-    uint32_t s_wait = 0, s_glf = 0, s_gld = 0, s_gst = 0, s_gdr = 0, s_gcp = 0, s_gtx = 0;
+    static char diag_line[96], gl_line[128], gp_line[96];
+    uint32_t s_gp[8] = {0};
+    uint32_t s_gtu = 0, s_gup = 0, s_wait = 0, s_glf = 0, s_gld = 0, s_gst = 0, s_gdr = 0, s_gcp = 0, s_gtx = 0, s_gsw = 0, s_gtc = 0;
     unsigned shown_pictures = ~0u, last_hud_fps = ~0u, redraw = 0;
     int controls_changed = 1;
     for (;;) {
@@ -474,6 +521,14 @@ int nano_example_main(const struct nanoos_api *api) {
                  * "SOFT:open<rc>" (GL would not start), "SOFT:fail<n>" (gave up: 1 readbacks, 2 recoveries) */
                 q = str(diag_line, n64_gpu ? "GPU" : soft_file ? "SOFT:file" : nano_gl_failed ? "SOFT:fail" : "SOFT:open");
                 if (!n64_gpu && !soft_file) { int v = nano_gl_failed ? nano_gl_failed : n64_gpu_rc; if (v < 0) { *q++ = '-'; v = -v; } q = dec(q, (uint32_t)v); }
+#if N64_GL
+                /* build options (bits: 1 ARENA_SMALL, 2 ALIAS_READBACK, 4 CPU_PICTURE, 8 MK64_FIX),
+                 * alias readback state/mismatches, r8 = 8 MB RDRAM: first, so they stay on screen */
+                q = str(q, " o"); q = dec(q, (N64_ARENA_SMALL ? 1u : 0u) | (N64_ALIAS_READBACK ? 2u : 0u) | (N64_CPU_PICTURE ? 4u : 0u) | (N64_MK64_FIX ? 8u : 0u) | (N64_NEVER_SOFT ? 16u : 0u) | (N64_RDRAM_ARENA ? 32u : 0u) | (N64_NEAR_CLIP ? 64u : 0u));
+                q = str(q, " al"); q = dec(q, nano_gl_alias[0]); q = str(q, "/"); q = dec(q, nano_gl_alias[1]);
+                if (n64_ram_bytes > (4u << 20)) q = str(q, " r8"); else if (n64_ram_ext) q = str(q, " r4");
+                q = str(q, " t"); q = dec(q, n64_tc_mb());
+#endif
                 q = str(q, " "); q = dec(q, mhz); q = str(q, "MHz ");
                 { unsigned em = n64_emumode(); q = str(q, em == 2u ? "dynarec" : em == 1u ? "interp1" : "interp0"); }
                 /* kernel API table version, and whether it runs with the MMU and D-cache on */
@@ -488,14 +543,28 @@ int nano_example_main(const struct nanoos_api *api) {
                     uint32_t nf = nano_gl_frames - s_glf ? nano_gl_frames - s_glf : 1u;
                     q = str(gl_line, "gl d "); q = dec(q, (nano_gl_draws - s_gld) / nf);
                     q = str(q, " st "); q = tenths(q, (nano_gl_us_state - s_gst) / nf / 100u);
+                    q = str(q, " tu "); q = tenths(q, (nano_gl_us_tu - s_gtu) / nf / 100u); q = str(q, " up "); q = tenths(q, (nano_gl_us_up - s_gup) / nf / 100u);
                     q = str(q, " dr "); q = tenths(q, (nano_gl_us_draw - s_gdr) / nf / 100u);
                     q = str(q, " w "); q = dec(q, (nano_gl_us_wait - s_wait) / nf / 1000u); q = str(q, "/"); q = dec(q, nano_gl_wait_max / 1000u);
                     q = str(q, " cp "); q = tenths(q, (nano_gl_us_copy - s_gcp) / nf / 100u);
                     q = str(q, " tx "); q = dec(q, nano_gl_tex_loads - s_gtx);
+                    /* texture switches per GL frame / the bind+parameter GL calls they made */
+                    q = str(q, " sw "); q = dec(q, (nano_gl_tex_switch - s_gsw) / nf); q = str(q, "/"); q = dec(q, (nano_gl_tex_calls - s_gtc) / nf);
+                    s_gsw = nano_gl_tex_switch; s_gtc = nano_gl_tex_calls;
                     q = str(q, " rw "); q = dec(q, nano_gl_soft);
+                    /* last failed GPU scene: TA wait/ISP wait/render ms (a full ISP wait = timeout, short = overflow or error) */
+                    if (nano_gl_failtm[3]) { q = str(q, " F "); q = dec(q, nano_gl_failtm[0] / 1000u); q = str(q, "/"); q = dec(q, nano_gl_failtm[1] / 1000u); q = str(q, "/"); q = dec(q, nano_gl_failtm[2] / 1000u); }
                     s_wait = nano_gl_us_wait; s_glf = nano_gl_frames; nano_gl_wait_max = 0; s_gld = nano_gl_draws;
-                    s_gst = nano_gl_us_state; s_gdr = nano_gl_us_draw; s_gcp = nano_gl_us_copy; s_gtx = nano_gl_tex_loads;
-                    if (!n64_gpu) gl_line[0] = 0; }
+                    s_gtu = nano_gl_us_tu; s_gup = nano_gl_us_up; s_gst = nano_gl_us_state; s_gdr = nano_gl_us_draw; s_gcp = nano_gl_us_copy; s_gtx = nano_gl_tex_loads;
+                    /* line 4 (Debug info): GL runtime per GL frame, ms: packet submit (FIFO), texture units,
+                     * header build, convert+stream, vertex gather/convert, build inputs; draws */
+                    {   static const unsigned ix[6] = { 0, 1, 2, 3, 6, 7 }; static const char *nm[6] = { "gp sub ", " tu ", " hd ", " str ", " cv ", " bi " };
+                        char *g = gp_line;
+                        for (unsigned i = 0; i < 6u; ++i) { g = str(g, nm[i]); g = tenths(g, (gl2_prof[ix[i]] - s_gp[ix[i]]) / nf / 100u); }
+                        g = str(g, " n "); g = dec(g, (gl2_prof[4] - s_gp[4]) / nf);
+                        for (unsigned i = 0; i < 8u; ++i) s_gp[i] = gl2_prof[i];
+                        if (!gl2_prof_clock) gp_line[0] = 0; }
+                    if (!n64_gpu) gl_line[0] = gp_line[0] = 0; }
 #endif
             }
             m_t = b; m_p = n64_pictures; m_v = n64_frames;
@@ -513,8 +582,8 @@ int nano_example_main(const struct nanoos_api *api) {
             draw_controls(fb);
             gk_hud_meter(fb);
             if (gk.debug && split_line[0]) {
-                if (gk_portrait()) { gk_text(fb, &f_small, 4, 184, split_line, 0xffff00u, 0); gk_text(fb, &f_small, 4, 198, diag_line, 0xffff00u, 0); gk_text(fb, &f_small, 4, 212, gl_line, 0xffff00u, 0); }
-                else { gk_text(fb, &f_small, OX + 2, 2, split_line, 0xffff00u, 0); gk_text(fb, &f_small, OX + 2, 16, diag_line, 0xffff00u, 0); gk_text(fb, &f_small, OX + 2, 30, gl_line, 0xffff00u, 0); }
+                if (gk_portrait()) { gk_text(fb, &f_small, 4, 184, split_line, 0xffff00u, 0); gk_text(fb, &f_small, 4, 198, diag_line, 0xffff00u, 0); gk_text(fb, &f_small, 4, 212, gl_line, 0xffff00u, 0); gk_text(fb, &f_small, 4, 226, gp_line, 0xffff00u, 0); }
+                else { gk_text(fb, &f_small, OX + 2, 2, split_line, 0xffff00u, 0); gk_text(fb, &f_small, OX + 2, 16, diag_line, 0xffff00u, 0); gk_text(fb, &f_small, OX + 2, 30, gl_line, 0xffff00u, 0); gk_text(fb, &f_small, OX + 2, 44, gp_line, 0xffff00u, 0); }
             }
             present();
             draw_us += A->usec() - b; ++presents;
@@ -527,12 +596,15 @@ int nano_example_main(const struct nanoos_api *api) {
             text("fps10 "); word(fps10); text("speed% "); word(speed); text("pc "); word(n64_pc());
             text("banks "); word(n64_bank_count); text("rom reads/evict "); word(n64_rom_reads); word(n64_rom_evictions);
             text("emu/draw us "); word(emu_us); word(draw_us); text("presents "); word(presents);
-            text("rsp/rdp/vi us "); word(n64_us_rsp); word(n64_us_rdp); word(n64_us_vi); text(split_line); text(" | "); text(diag_line); text(" | "); text(gl_line);
+            text("rsp/rdp/vi us "); word(n64_us_rsp); word(n64_us_rdp); word(n64_us_vi); text(split_line); text(" | "); text(diag_line); text(" | "); text(gl_line); text(" | "); text(gp_line);
             if (nano_gl_failed) { text(" GLFAIL "); word((uint32_t)nano_gl_failed); }
             if (n64_gpu) { text(" gl f/d/t "); word(nano_gl_frames); word(nano_gl_draws); word(nano_gl_tris);
                 unsigned nz = 0; for (unsigned i = 0; i < 320u * 240u; ++i) nz += n64_picture[i] != 0; text("lit "); word(nz); word(n64_picture[120 * 320 + 160]);
                 text(" st/dr us tex "); word(nano_gl_us_state); word(nano_gl_us_draw); word(nano_gl_tex_loads); text(" rows "); word(nano_gl_soft); text(" wait/copy us "); word(nano_gl_us_wait); word(nano_gl_us_copy);
                 text(" probe "); for (int i = 0; i < 8; ++i) word(nano_gl_probe[i]); }
+            text(" dyn "); for (unsigned i = 0; i < 5u; ++i) word(n64_dyn_stats[i]);
+            text(" geo "); for (unsigned i = 0; i < 10u; ++i) word(nano_gl_geo[i]);
+            nano_gl_geo[0] = nano_gl_geo[1] = nano_gl_geo[2] = nano_gl_geo[5] = 0;
             if (nano_gl_bad[0] || nano_gl_bad[3]) { text(" glbad"); for (unsigned i = 0; i < 8u; ++i) word(nano_gl_bad[i]); }
             publish();
             used = keep;

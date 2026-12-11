@@ -16,5 +16,5 @@ int  ps1gpu_active(void);                           /* open and not faulted */
    19 store-full flushes, 20 cmd_list us on the GPU path (record), 21 alias in use */
 /* 39 frames on the MBX, 40 renderer switches (auto), 41/42 last probe's unai/MBX us per frame, 43 mode
    (1 auto, 2 gpu), 44 clear-only scenes filled on the CPU, 45 probes, 46 auto's home is the MBX */
-#define PS1GPU_STATS 47   /* 26-37 mbx_timings at the last failure, 38 retried tiles */   /* 22-25: last tile geometry, failure (b=begin|e=end+us), gl2 error site, vertices */
+#define PS1GPU_STATS 56   /* 54: scenes drawn through the render queue (PS1GPU_QUEUE), 55: queue failures (3 turn it off); 49-53: the last CPU-drawn command (3 words), its draw area; 47: scenes started from a kept background (PS1GPU_BG_KEEP), 48: from a CPU fill (PS1GPU_FILL_CLEAR);  26-37 mbx_timings at the last failure, 38 retried tiles */   /* 22-25: last tile geometry, failure (b=begin|e=end+us), gl2 error site, vertices */
 void ps1gpu_stats(uint32_t out[PS1GPU_STATS]);

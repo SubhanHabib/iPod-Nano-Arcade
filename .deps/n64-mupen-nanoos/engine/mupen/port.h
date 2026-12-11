@@ -26,6 +26,7 @@ extern uint16_t *n64_picture;             /* RGB565, 320x240 (heap, set by n64_c
 /* cartridge page cache (32 KiB pages): set up after the size is known, then fill.
  * n64_cache_init first takes the core's own blocks (n64_core_bytes in all). */
 unsigned n64_core_bytes(void);
+unsigned n64_tc_mb(void);   /* dynarec cache MB (engine TC_BITS) */
 int n64_cache_init(unsigned max_pages);
 int n64_cache_load(unsigned page);
 unsigned n64_cache_pages(void), n64_cache_cap(void);
@@ -47,6 +48,11 @@ extern uint32_t *(*n64_lcd_back)(void);
 extern unsigned nano_gl_frames, nano_gl_draws, nano_gl_tris, nano_gl_soft;
 extern uint32_t nano_gl_diag[9];
 extern unsigned nano_gl_bad[8];
+extern unsigned n64_dyn_stats[8];
+extern unsigned nano_gl_geo[10];
+extern unsigned nano_gl_alias[2];
+extern unsigned nano_gl_failtm[4];
+extern void (*n64_mbx_timings)(uint32_t out[12]);
 extern unsigned nano_gl_wait_max;
 extern unsigned nano_gl_probe[8];
 extern int nano_gl_skip_offscreen;   /* set before n64_open */
@@ -59,6 +65,8 @@ extern uintptr_t n64_gpu_alias;
 unsigned n64_emumode(void);
 extern int nano_gl_failed;   /* GL path gave up; see nano_ogl.cpp */
 extern unsigned nano_gl_us_state, nano_gl_us_draw, nano_gl_tex_loads, nano_gl_us_wait, nano_gl_us_copy;
+extern unsigned nano_gl_us_tu, nano_gl_us_up;
+extern unsigned nano_gl_tex_switch, nano_gl_tex_calls;   /* texture switches, and the bind/parameter GL calls they made */
 #ifdef __cplusplus
 }
 #endif

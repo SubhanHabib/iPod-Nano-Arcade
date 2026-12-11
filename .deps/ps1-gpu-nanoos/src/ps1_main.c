@@ -18,7 +18,7 @@
 static const struct nanoos_api *A;
 /* the peops GPU build defines this (GL capture, off on NanoOS); the unai build does not */
 __attribute__((weak)) void nano_gl_flip(void) {}
-__attribute__((weak)) uint32_t ps1_drc_bytes, ps1_drc_flushes;
+__attribute__((weak)) uint32_t ps1_drc_bytes, ps1_drc_flushes, ps1_icache_flushes;
 
 /* 512 KB stack (app.ld): the dynarec's new_recompile_block takes 80 KB and LoadState 49 KB;
    the SDK default of 64 KB let them write over PCSX's memory tables below the stack. */
@@ -143,22 +143,38 @@ static void wait_ready(void) {
 }
 static void present(void) { if (A->dcache_clean) A->dcache_clean(); A->lcd_present(); A->lcd_service(); }
 #define OX 56   /* 320 wide picture centred on 432 */
-static void blit(uint32_t *fb, const uint16_t *src) {
-    /* strips of 16 columns: each source row piece is one 32-byte cache line, read once,
-       and the 16 output columns are each written in memory order */
-    for (unsigned x0 = 0; x0 < 320; x0 += 16) {
-        uint32_t *o = fb + (OX + x0) * 240 + 239;
-        const uint32_t *s = (const uint32_t *)(src + x0);
-        for (unsigned y = 0; y < 240; ++y, s += 160, --o) {
-            for (unsigned k = 0; k < 8; ++k) {
-                uint32_t w = s[k], p, r, g, b;
-                p = w & 0xffffu; r = (p >> 11) & 31u; g = (p >> 5) & 63u; b = p & 31u;
-                o[(2 * k) * 240] = 0xff000000u | (r << 19 | (r >> 2) << 16) | (g << 10 | (g >> 4) << 8) | (b << 3 | b >> 2);
-                p = w >> 16; r = (p >> 11) & 31u; g = (p >> 5) & 63u; b = p & 31u;
-                o[(2 * k + 1) * 240] = 0xff000000u | (r << 19 | (r >> 2) << 16) | (g << 10 | (g >> 4) << 8) | (b << 3 | b >> 2);
-            }
-        }
+/* RGB565 -> ARGB8888 (bits replicated) from two byte tables: [0..255] the low byte (g low bits, b,
+   alpha), [256..511] the high byte (r, g high bits). 2 KB, stays in the D-cache. */
+static uint32_t blit_lut[512];
+static void blit_init(void) {
+    for (unsigned v = 0; v < 256; ++v) {
+        uint32_t b = v & 31u, gl = v >> 5, r = v >> 3, gh = v & 7u;
+        blit_lut[v] = 0xff000000u | gl << 10 | b << 3 | b >> 2;
+        blit_lut[256 + v] = r << 19 | (r >> 2) << 16 | gh << 13 | (gh >> 1) << 8;
     }
+}
+/* n (multiple of 4) pixels of one panel row, in memory order: o[i] = argb(s[-320 * i]) */
+static void blit_run(uint32_t *o, const uint16_t *s, unsigned n, const uint32_t *lut) {
+    const uint32_t *hi = lut + 256;
+    for (uint32_t *e = o + n; o != e; o += 4, s -= 4 * 320) {
+        uint32_t p0 = s[0], p1 = s[-320], p2 = s[-640], p3 = s[-960];
+        uint32_t l0 = lut[p0 & 255u], l1 = lut[p1 & 255u], h0 = hi[p0 >> 8], h1 = hi[p1 >> 8];
+        uint32_t l2 = lut[p2 & 255u], l3 = lut[p3 & 255u], h2 = hi[p2 >> 8], h3 = hi[p3 >> 8];
+        o[0] = l0 | h0; o[1] = l1 | h1; o[2] = l2 | h2; o[3] = l3 | h3;
+    }
+}
+/* The panel buffer is uncached (Normal non-cacheable): the old blit stored single words 960 bytes
+   apart (5.2 ms a picture on the device). Now every store run is contiguous (one panel row = one
+   picture column, 48 pixels = 192 bytes at a time) so the store buffer can merge it into bursts.
+   Blocks of 16 columns x 48 rows: the 48 source lines (32 bytes each) of a block stay in the
+   D-cache for its 16 columns. Output is byte-identical to the old blit (host test, all 65536
+   colours). */
+static void blit(uint32_t *fb, const uint16_t *src) {
+    if (!blit_lut[0]) blit_init();
+    for (unsigned x0 = 0; x0 < 320; x0 += 16)
+        for (unsigned y0 = 0; y0 < 240; y0 += 48)
+            for (unsigned x = x0; x < x0 + 16; ++x)
+                blit_run(fb + (OX + x) * 240 + 192 - y0, src + (y0 + 47) * 320 + x, 48, blit_lut);
 }
 static void put(uint32_t *fb, int x, int y, uint32_t c) { if ((unsigned)x < 432u && (unsigned)y < 240u) fb[x * 240 + 239 - y] = c; }
 static void ring(uint32_t *fb, int cx, int cy, int r, uint32_t c) {
@@ -183,6 +199,7 @@ static uint32_t pad_base(int x, int y) {
 }
 static void draw_controls(uint32_t *fb) {
     pad_src = ps1_core_pixels();
+    ap_pic_x0 = OX; ap_pic_x1 = OX + 320;   /* pad_base is black outside the picture */
     gk_controls(fb, held, pad_base);   /* portrait: over black, base unused */
 }
 static void pads_init(void) {
@@ -362,6 +379,7 @@ int nano_example_main(const struct nanoos_api *api) {
     ui_init(api, UI_PS1);
     gk_init(api, "PlayStation", audio_pause);
     gk.on_debug = ps1_core_set_prof;
+    (void)ap_cpu_mhz();   /* read CLKCON once here, before the game runs (as N64 does); the Debug HUD then uses the cached value */
     pads_init();
     fault_install();
 #ifdef PS1_FAULT_TEST
@@ -402,6 +420,7 @@ int nano_example_main(const struct nanoos_api *api) {
     if (err) { text("\nPS1 FAIL "); text(err); text("\n"); publish(); return 1; }
     text(ps1_core_period() == 20000u ? "\nREGION PAL" : "\nREGION NTSC");
     publish();
+#if defined(NANO_EMU_FILES_ADDR) || defined(PS1_STATE_AUTOLOAD)   /* emulator tests only: device builds never auto-load a save state (saves are out of v1) */
     { /* skip-intro: resume from <disc>/state.bin when present */
         /* legacy disc: <folder>/state.bin; .cue: <name>.state beside it */
         char sp[sizeof discs[0] + 12]; unsigned n = (unsigned)strlen(discs[slot]);
@@ -412,6 +431,7 @@ int nano_example_main(const struct nanoos_api *api) {
         ps1_host_mark(sr ? "state: failed, running first frame" : "state: loaded, running first frame");
         text("\nSTATE "); word((uint32_t)sr); word(A->usec() - ts); publish();
     }
+#endif
 
     { /* renderer: /Data/PS1/renderer.txt = auto (default: per frame, the cheaper), gpu (MBX) or cpu (unai);
          /Data/PS1/gpu_off forces cpu. unai also when the MBX cannot open or faults. */
@@ -438,13 +458,25 @@ int nano_example_main(const struct nanoos_api *api) {
     /* one snapshot a second for the last 16 s, so the speed page can show the race alone */
     uint32_t idle_sum = 0, r_last = started, rn = 0;
     static uint32_t r_t[16], r_b[16], r_f[16], r_i[16], r_e[16], r_p[16][6];
+    static char dbg_line[3][64];   /* lines stay under ~44 chars; room to spare */ static bool dbg_fresh = 1;
+    uint32_t paced_at = 0, ema_work = 0, unpaced = 0, io_sum = 0, snd_sum = 0, pin_sum = 0;
     ui_meter_t meter = {0};
     for (;;) {
+        uint32_t io0 = A->usec();
         nano_input_t in;
         nano_app_poll_input(&in);
+        pin_sum += A->usec() - io0;
         if (in.home_pressed) break;
         int n = 0, menu = 0;
         unsigned keys = touch_keys(&n, &menu);
+#ifdef PS1_EMU_DEBUG_AT   /* NanoEmu only: Debug info on at this frame, as the menu toggle does */
+        if (frames == PS1_EMU_DEBUG_AT) { gk.fps = 1; gk.debug = 1; if (gk.on_debug) gk.on_debug(1); }
+#endif
+#ifdef PS1_AUTOPILOT   /* NanoEmu only (no touch there): tap Start, then Cross, every PS1_AUTOPILOT frames */
+        if (frames > 600u) { uint32_t ph = frames % (2u * PS1_AUTOPILOT);
+            if (ph < 8u) keys |= frames < PS1_AUTOPILOT_START_UNTIL ? PS_START : PS_CROSS;
+            else if (ph - PS1_AUTOPILOT < 8u) keys |= PS_CROSS; }
+#endif
         if ((uint32_t)n > touches_max) touches_max = (uint32_t)n;
 #ifdef GK_TEST_MENU_FRAME   /* emulator check only: open the menu by itself */
         if (frames == GK_TEST_MENU_FRAME) menu = 1;
@@ -458,7 +490,7 @@ int nano_example_main(const struct nanoos_api *api) {
             continue;
         }
 
-        uint32_t a = A->usec();
+        uint32_t a = A->usec(); io_sum += a - io0;
         ps1_core_frame(keys);
         ps1gpu_frame();
         if (frames >= 1) show_name = 0;   /* two frames done: stop drawing marks over the game */
@@ -469,7 +501,7 @@ int nano_example_main(const struct nanoos_api *api) {
 
         uint32_t v[8]; ps1_core_stats(v);
         ui_meter(&meter, A->usec(), v[0], frames + 1, period == 20000u ? 5000u : 5994u);
-        uint32_t c = A->usec(), d = c;
+        uint32_t c = A->usec(), d = c; snd_sum += c - b;   /* sound and the meter */
         if (frames < 2 || v[0] != last_video || redraw) {   /* only copy when the game produced a new picture */
             int full = frames < 2 || redraw;   /* first frames, or the menu was on screen */
             if (redraw) --redraw;
@@ -493,6 +525,10 @@ int nano_example_main(const struct nanoos_api *api) {
             }
             draw_controls(fb);
             gk_hud_frames(fb, frames + 1, blits + 1, period == 20000u ? 5000u : 5994u);   /* game: vblanks run; screen: new pictures presented */
+            if (gk.debug && dbg_line[0][0]) {   /* Debug info: three lines over the picture's top-left (Wide) or under it (Tall), as N64 */
+                int x0 = gk_portrait() ? 4 : OX + 2, y0 = gk_portrait() ? 184 : 2;
+                for (int i = 0; i < 3; ++i) gk_text(fb, &f_small, x0, y0 + 14 * i, dbg_line[i], 0xffff00u, 0);
+            }
             uint32_t t3 = A->usec(); pad_sum += t3 - t2;
             present();
             present_sum += A->usec() - t3;
@@ -507,29 +543,81 @@ int nano_example_main(const struct nanoos_api *api) {
         ++frames;
         if (!first_picture) { ps1_core_stats(st); if (st[1]) first_picture = frames; }
         next += period;
-        int32_t slack = (int32_t)(next - A->usec());
-        if (slack > 0) { uint32_t i0 = A->usec(); while ((int32_t)(next - A->usec()) > 0) { A->lcd_service(); nano_app_audio_service(); } idle_sum += A->usec() - i0; }
-        /* far behind: keep 4 frames of debt instead of starting over, so cheap frames
-           (a game waiting for the next vblank) catch up rather than idle while the game runs slow */
-        else { ++late; if (slack < -(int32_t)(4 * period)) next = A->usec() - 4u * period; }
+        /* pacing. work = wall time of one frame without the wait (an average over ~8 frames). When the
+           average is over the frame period the game cannot run at full speed: do not wait at all.
+           (Before: after a slow frame reset the schedule, cheap frames waited out their period while
+           the game ran at half speed; Crash in-level idled 27% at 55% speed.) */
+        uint32_t now0 = A->usec(), work = paced_at ? now0 - paced_at : period;
+        if (work < 500000u) ema_work = ema_work ? ema_work - ema_work / 8u + work / 8u : work;
+        int32_t slack = (int32_t)(next - now0);
+        if (slack > 0 && ema_work + period / 32u < period) { uint32_t i0 = now0; while ((int32_t)(next - A->usec()) > 0) { A->lcd_service(); nano_app_audio_service(); } idle_sum += A->usec() - i0; }
+        else if (slack > 0) { next = now0; A->lcd_service(); nano_app_audio_service(); ++unpaced; }
+        else { ++late; if (slack < -(int32_t)(4 * period)) next = now0; }
+        paced_at = A->usec();
         ps1_core_behind(slack < 0);
         if (gk.debug) { uint32_t now = A->usec();
-          if (now - r_last >= 1000000u) { unsigned k = rn & 15u; r_last = now; r_t[k] = now; r_b[k] = blits; r_f[k] = frames; r_i[k] = idle_sum; r_e[k] = emu_sum; ps1_core_prof(r_p[k]); ++rn; } }
+          if (now - r_last >= 1000000u) { unsigned k = rn & 15u, k1 = (rn - 1u) & 15u; r_last = now; r_t[k] = now; r_b[k] = blits; r_f[k] = frames; r_i[k] = idle_sum; r_e[k] = emu_sum; ps1_core_prof(r_p[k]);
+            {   /* in-game Debug lines, from the last second: ms/frame emu, CPU, GPU draw, sound; renderer, MBX share, switches, dynarec flushes/s, idle */
+                static uint32_t g0[2], fl0, io0_, sn0_, bl0_, pi0_, gp[PS1GPU_STATS]; uint32_t g[PS1GPU_STATS]; ps1gpu_stats(g);
+                uint32_t df = rn && frames > r_f[k1] ? frames - r_f[k1] : 1u, dt = rn ? (now - r_t[k1]) / 1000u : 0u, *p1 = r_p[k], *p0 = r_p[k1];
+                uint32_t e = rn ? (emu_sum - r_e[k1]) / df : 0u, gd = rn ? ((p1[1] - p0[1] > p1[0] - p0[0] ? p1[1] - p0[1] : p1[0] - p0[0])) / df : 0u,   /* draw runs inside the DMA chain: the larger, not the sum */ sn = rn ? (p1[2] - p0[2]) / df : 0u;
+                uint32_t rest = rn ? (p1[3] - p0[3] + p1[4] - p0[4]) / df : 0u, cpu = e > gd + sn + rest ? e - gd - sn - rest : 0u;
+                uint32_t hw = (g[39] - g0[0]) * 100u / df; if (hw > 100u) hw = 100u;
+                char *q = dbg_line[0];
+#define D(p, v) do { char t_[12]; int n_ = 0; uint32_t x_ = (v); do t_[n_++] = (char)('0' + x_ % 10u); while (x_ /= 10u); while (n_) *(p)++ = t_[--n_]; } while (0)
+#define S(p, z) do { const char *z_ = (z); while (*z_) *(p)++ = *z_++; } while (0)
+#define MS(p, us) do { uint32_t u_ = (us); if (u_ > 999999u) u_ = 999999u; D(p, u_ / 1000u); *(p)++ = '.'; D(p, u_ / 100u % 10u); } while (0)   /* at most "999.9" */
+                bool soft = gpu_state[0] == 'u' || gpu_state[0] == 'c' || gpu_state[0] == 'o' || g[10];
+                if (soft) hw = 0u;
+                S(q, "emu "); MS(q, e); S(q, " cpu "); MS(q, cpu); S(q, " gpu "); MS(q, gd); *q = 0;
+                q = dbg_line[1]; S(q, g[10] ? "fault" : gpu_state); S(q, ": mbx "); D(q, hw); S(q, "% sw "); D(q, g[40]); S(q, " fr "); MS(q, dt * 1000u / df); *q = 0;
+                /* the rest of a frame: input+sound, screen copy+present (incl. waiting for the LCD), idle */
+                if (hw) {   /* MBX: where its time goes, ms per frame: VRAM->texture (bg), texture blocks, draw calls, MBX wait, write-back to VRAM, commands; tiles/scene */
+                    q = dbg_line[2];
+#define GD(i) ((g[i] - gp[i]) / df)
+                    S(q, "up"); MS(q, GD(8)); S(q, " tx"); MS(q, GD(9)); S(q, " sb"); MS(q, GD(14)); S(q, " wt"); MS(q, GD(6));
+                    S(q, " wb"); MS(q, GD(7)); S(q, " c"); MS(q, GD(20)); S(q, " t"); D(q, g[2] - gp[2] ? (g[18] - gp[18]) / (g[2] - gp[2]) : 0u); S(q, " d"); D(q, GD(1));
+                    S(q, g[54] - gp[54] ? " q" : " s"); if (g[55]) D(q, g[55]); *q = 0;   /* q: tiles queued, s: synchronous; then queue failures */
+#undef GD
+                } else {
+                q = dbg_line[2]; S(q, "in "); MS(q, (pin_sum - pi0_) / df); *q++ = '+'; MS(q, (io_sum - io0_ - (pin_sum - pi0_)) / df); S(q, " snd "); MS(q, (snd_sum - sn0_) / df); S(q, " scr "); MS(q, (blit_sum + wait_sum - bl0_) / df);
+                S(q, " idle "); D(q, dt ? (idle_sum - r_i[k1]) / 10u / dt : 0u); S(q, "% fl "); D(q, ps1_drc_flushes - fl0); *q = 0;
+                }
+#undef D
+#undef S
+#undef MS
+                if (!rn || dbg_fresh) dbg_line[0][0] = 0;   /* no full second since Debug went on */
+                dbg_fresh = 0;
+                memcpy(gp, g, sizeof gp); g0[0] = g[39]; fl0 = ps1_drc_flushes; io0_ = io_sum; pi0_ = pin_sum; sn0_ = snd_sum; bl0_ = blit_sum + wait_sum;
+            }
+            ++rn; } }
+        else { dbg_line[0][0] = 0; dbg_fresh = 1; }
         if (frames == 60 || frames % 600 == 0) {
             unsigned keep = used;
             ps1_core_stats(st);
-            text("\nRUN frames "); word(frames); text("emu_avg "); word(emu_sum / frames); text("max "); word(emu_max);
+            text("\nRUN frames "); word(frames); text("emu_avg "); word(emu_sum / frames); text("max "); word(emu_max); text("ic/fl "); word(ps1_icache_flushes); word(ps1_drc_flushes); text("unpaced "); word(unpaced);
             text("blit_avg "); word(blit_sum / frames); text("late "); word(late); text("picture_at "); word(first_picture);
             text("pblit_avg/n "); word(blits_p ? copy_p_sum / blits_p : 0u); word(blits_p);
             text("video/disc_windows/disc_us/errors "); word(st[0]); word(st[2]); word(st[3]); word(st[4]);
             { uint32_t g[PS1GPU_STATS], pf[6], f = frames; ps1gpu_stats(g); ps1_core_prof(pf);
-              text("\nGPU on/alias "); word((uint32_t)ps1gpu_active()); word(g[21]); text("prims/draws/scenes/tiles/bg "); word(g[0]); word(g[1]); word(g[2]); word(g[18]); word(g[3]);
+              text("\nGPU on/alias "); word((uint32_t)ps1gpu_active()); word(g[21]); text("prims/draws/scenes/tiles/bg/kept/fill "); word(g[0]); word(g[1]); word(g[2]); word(g[18]); word(g[3]); word(g[47]); word(g[48]); text("lastcpu "); word(g[49]); word(g[50]); word(g[51]); word(g[52]); word(g[53]); text("queued/qfail "); word(g[54]); word(g[55]);
               text("cpu_cmds all/area/mask/other "); word(g[4]); word(g[15]); word(g[16]); word(g[17]); text("blocks "); word(g[5]);
               text("faults/evict/hazard/full/err "); word(g[10]); word(g[11]); word(g[12]); word(g[19]); word(g[13]); word(g[22]); word(g[23]); word(g[24]); word(g[25]); text("retries "); word(g[38]); text("\nAUTO frames_mbx/switches/probes/cpu_us/mbx_us/home_mbx/clear_cpu "); word(g[39]); word(g[40]); word(g[45]); word(g[41]); word(g[42]); word(g[46]); word(g[44]); text("\nMBXT "); for (unsigned i_ = 26; i_ < 38; ++i_) word(g[i_]);
               /* per-frame split, us: emu frame (all), of it: draw cmds (record + CPU draws), GPU submit, GPU wait, readback, bg upload, tex convert; then present */
               text("\nSPLIT us/frame emu "); word(emu_sum / f); text("cmds "); word(g[20] / f); text("submit "); word(g[14] / f); text("wait "); word(g[6] / f);
               text("readback "); word(g[7] / f); text("bg "); word(g[8] / f); text("convert "); word(g[9] / f); text("present "); word(blit_sum / f);
               text("\nPROF draw/dma/spu/cd/gpuw us "); word(pf[0]); word(pf[1]); word(pf[2]); word(pf[3]); word(pf[4]); }
+#ifdef PS1_CPU_REPORT
+            { extern void ps1_core_cpu(uint32_t out[16]); uint32_t c[16]; ps1_core_cpu(c); text("\nCPU pc/epc/ra/sp/v0/a0/sr/cause code "); for (unsigned i_ = 0; i_ < 16; ++i_) word(c[i_]);
+              extern void ps1_core_cpu_snap(uint32_t out[16]); ps1_core_cpu_snap(c); text("\nRIFAULT pc/epc/ra/sp ring "); for (unsigned i_ = 0; i_ < 16; ++i_) word(c[i_]); 
+#ifdef PS1_JUMP_TRACE
+              { extern void ps1_core_jumps(uint32_t out[64]); static uint32_t j_[64]; ps1_core_jumps(j_); text("\nJUMPS "); for (unsigned i_ = 0; i_ < 64; ++i_) word(j_[i_]); }
+#ifdef PS1_BIOS_TRACE
+              { extern void ps1_core_bios(uint32_t out[128]); static uint32_t b_[128]; ps1_core_bios(b_); text("\nBIOS "); for (unsigned i_ = 0; i_ < 128; ++i_) word(b_[i_]); }
+#endif
+#endif
+              }
+#endif
             publish();
             used = keep;
         }
@@ -550,7 +638,7 @@ int nano_example_main(const struct nanoos_api *api) {
         q = sl[1]; S(q, "ms/frame  emu "); MS(q, emu_sum / f); S(q, "  max "); MS(q, emu_max); *q = 0;
         q = sl[2]; S(q, " gpu draw "); MS(q, pf[0] / f); S(q, "  chain "); MS(q, pf[1] / f); *q = 0;
         q = sl[3]; S(q, " sound "); MS(q, pf[2] / f); S(q, "  cd "); MS(q, pf[3] / f); S(q, "  gpuw "); MS(q, pf[4] / f); *q = 0;
-        q = sl[4]; S(q, " cpu+rest "); { uint32_t g = (pf[1] + pf[2] + pf[3] + pf[4]) / f, e = emu_sum / f;   /* draw runs inside chain and gpuw */ MS(q, e > g ? e - g : 0u); } *q = 0;
+        q = sl[4]; S(q, " cpu+rest "); { uint32_t g = (pf[0] + pf[1] + pf[2] + pf[3] + pf[4]) / f, e = emu_sum / f; MS(q, e > g ? e - g : 0u); } *q = 0;
         { uint32_t bl = blits ? blits : 1u, bp = blits_p ? blits_p : 1u, bw = blits > blits_p ? blits - blits_p : 1u;
           q = sl[5]; S(q, " screen "); MS(q, blit_sum / bl); S(q, " pixels L "); MS(q, copy_sum / bw); S(q, " P "); MS(q, copy_p_sum / bp);
           S(q, " wait "); MS(q, wait_sum / bl); S(q, " late "); D(q, late); *q = 0; }
@@ -571,7 +659,7 @@ int nano_example_main(const struct nanoos_api *api) {
             uint32_t k = rn > 15u ? (rn - 15u) & 15u : 0u, df = frames - (rn ? r_f[k] : 0u), z[6] = {0};
             if (!df) df = 1u;
             for (int i = 0; i < 6; ++i) z[i] = (pf[i] - (rn ? r_p[k][i] : 0u)) / df;
-            uint32_t e = (emu_sum - (rn ? r_e[k] : 0u)) / df, g = z[1] + z[2] + z[3] + z[4];   /* z[0] (draw) is inside z[1] and z[4] */
+            uint32_t e = (emu_sum - (rn ? r_e[k] : 0u)) / df, g = z[0] + z[1] + z[2] + z[3] + z[4];
             q = sl[9]; S(q, "race draw "); MS(q, z[0]); S(q, " chain "); MS(q, z[1]); S(q, " snd "); MS(q, z[2]);
             S(q, " gw "); MS(q, z[4]); S(q, " cpu "); MS(q, e > g ? e - g : 0u); *q = 0;
         }
@@ -599,7 +687,7 @@ int nano_example_main(const struct nanoos_api *api) {
     if (frames) { text("emu_avg "); word(emu_sum / frames); text("max "); word(emu_max); text("blit_avg "); word(blit_sum / frames); }
     text("late "); word(late); text("blits "); word(blits); text("touch_max "); word(touches_max); text("picture_at "); word(first_picture);
     { uint32_t pf[6]; ps1_core_prof(pf); text("\nPROF us/frame draw/chain/spu/cd/gpuwrite "); for (int i = 0; i < 5; ++i) word(frames ? pf[i] / frames : 0); }
-    { extern uint32_t ps1_drc_bytes, ps1_drc_flushes; text("\nDRC bytes "); word(ps1_drc_bytes); text("flushes "); word(ps1_drc_flushes); }
+    { extern uint32_t ps1_drc_bytes, ps1_drc_flushes; text("\nDRC bytes "); word(ps1_drc_bytes); text("flushes "); word(ps1_drc_flushes); text("icache "); word(ps1_icache_flushes); }
     text("\nCORE video/picture/disc_windows/disc_us/errors/audio_drops/card "); for (int i = 0; i < 7; ++i) word(st[i]);
     text("\nAUDIO ok/resyncs "); word(audio_ok); word(audio_resyncs);
     text(frames >= 60 && first_picture && !st[4] ? "\nPS1 PASS\n" : "\nPS1 FAIL run\n");

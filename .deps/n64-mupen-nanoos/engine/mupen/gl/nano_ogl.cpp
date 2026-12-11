@@ -39,7 +39,9 @@ extern uint16_t *n64_picture;
 extern unsigned n64_ram_bytes;
 extern uintptr_t n64_gpu_alias;
 }
-extern "C" { int nano_gl_skip_offscreen = 1; }   /* skip drawing to buffers the VI never showed */
+extern "C" { int nano_gl_skip_offscreen = 1;   /* skip drawing to buffers the VI never showed */
+/* alias readback: [0] 0 untried, 1 on, 2 off (mismatches), 3 off (no alias), 4 off (recoveries), 5 off (build); [1] mismatches */
+unsigned nano_gl_alias[2]; }
 
 /* ---------------- what the upstream objects link against ---------------- */
 u32 last_good_ucode = (u32)-1;
@@ -118,6 +120,12 @@ static inline int px_match(uint32_t v, const uint8_t *p)
     return (uint8_t)(v >> 16) == p[0] && (uint8_t)(v >> 8) == p[1] && (uint8_t)v == p[2];
 }
 unsigned nano_gl_frames, nano_gl_draws, nano_gl_tris, nano_gl_soft;
+/* geometry diag: [0] max near-crossing tris (some z < -w) in a frame, [1] max with some w <= 0,
+ * [2] max tris in a frame, [3] near-crossing total, [4] non-finite vertices, [5] max draws in a frame,
+ * [6..7] this frame's near / w counts (the app resets 0..5 after each report) */
+extern "C" { unsigned nano_gl_geo[10]; }
+static unsigned geo_tris;
+static unsigned last_key[10]; static int last_kind;   /* merge diag: 1 after a triangle draw, 0 after anything else */
 /* start-up check: clear readback, qbuf(0)[0], lcd_back[0], EGL frames/soft/fault, last rc/site, GL error */
 uint32_t nano_gl_diag[9];
 unsigned nano_gl_probe[8];   /* 0 tex uploads, 1 failed, 2 err<<16|fmt, 3 w<<16|h, 4 type, 5 textured draws, 6 untextured tri draws, 7 untextured texrects */
@@ -126,8 +134,15 @@ unsigned nano_gl_probe[8];   /* 0 tex uploads, 1 failed, 2 err<<16|fmt, 3 w<<16|
  * 3 test hook); nano_mupen.c then switches the game to the software RDP for good. */
 int nano_gl_failed;
 static unsigned bad_frames, rec_base, rec_frame, bad_since;
+static unsigned good_frames;
+#ifndef N64_NEVER_SOFT
+#define N64_NEVER_SOFT 1   /* GPU recoveries never switch to soft RDP (see the Makefile) */
+#endif
+extern "C" { unsigned nano_gl_failtm[4]; void (*n64_mbx_timings)(uint32_t out[12]); }
 extern "C" uint32_t gl2_egl_recoveries(void);
 unsigned nano_gl_us_state, nano_gl_us_draw, nano_gl_tex_loads, nano_gl_us_wait, nano_gl_us_copy;
+unsigned nano_gl_tex_switch, nano_gl_tex_calls;   /* texture switches, and the bind/parameter GL calls they made */
+unsigned nano_gl_us_tu, nano_gl_us_up;   /* in the state time: TextureCache_Update, and its glTexImage2D calls */
 unsigned nano_gl_wait_max;   /* longest frame-end wait (us); the app resets it each second */
 extern "C" int gl2_egl_last_rc, gl2_egl_last_site;
 extern "C" int gl2_nano_dbg[4];
@@ -314,11 +329,48 @@ static inline uint8_t u8c(float f)
 /* Fold n vertex colours (shade: 4 floats each, stride in floats) into out[].c
  * and pick the program. Returns the program index. */
 static float fk[VERTBUFF_SIZE + 4][4], fc[VERTBUFF_SIZE + 4][4];
+/* fold() for n vertices into fk/fc, same arithmetic: the inputs that do not depend on the
+ * vertex are looked up once per draw instead of through in_rgb/in_a's switches (up to 32
+ * calls a vertex), and a vertex whose shade equals the one before reuses its result. */
+static void fold_n(const float *shade, int stride, int n)
+{
+    static const float zero4[4] = { 0, 0, 0, 0 };
+    static const LF zero3[3] = { { 0, 0 }, { 0, 0 }, { 0, 0 } };
+    LF R[ZERO + 1][3], A[ZERO + 1];
+    for (int s = 0; s <= ZERO; ++s) {
+        for (int ch = 0; ch < 3; ++ch) R[s][ch] = in_rgb((u8)s, ch, zero4, zero3, zero3[0]);
+        A[s] = in_a((u8)s, zero4, zero3[0]);
+    }
+    const float *prev = 0;
+    for (int i = 0; i < n; ++i) {
+        const float *sh = shade + i * stride;
+        if (prev && !memcmp(sh, prev, 4 * sizeof(float))) {
+            for (int ch = 0; ch < 4; ++ch) { fk[i][ch] = fk[i - 1][ch]; fc[i][ch] = fc[i - 1][ch]; }
+            continue;
+        }
+        prev = sh;
+        for (int ch = 0; ch < 3; ++ch) { R[SHADE][ch] = cst(sh[ch]); R[SHADE_ALPHA][ch] = cst(sh[3]); }
+        A[SHADE_ALPHA] = cst(sh[3]);
+        LF rgb[3] = { { 0, 0 }, { 0, 0 }, { 0, 0 } }, a = { 0, 0 };
+        LF crgb[3] = { { 0, 0 }, { 0, 0 }, { 0, 0 } }, ca = { 0, 0 };
+        for (int cy = 0; cy < dec_cycles; ++cy) {
+            const u8 *dr = dec[cy * 2], *da = dec[cy * 2 + 1];
+            for (int ch = 0; ch < 3; ++ch) { R[COMBINED][ch] = crgb[ch]; R[COMBINED_ALPHA][ch] = cst(ca.c + ca.k); }
+            A[COMBINED] = A[COMBINED_ALPHA] = ca;
+            for (int ch = 0; ch < 3; ++ch)
+                rgb[ch] = lf_add(lf_mul(lf_sub(R[dr[0]][ch], R[dr[1]][ch]), R[dr[2]][ch]), R[dr[3]][ch]);
+            a = lf_add(lf_mul(lf_sub(A[da[0]], A[da[1]]), A[da[2]]), A[da[3]]);
+            crgb[0] = rgb[0]; crgb[1] = rgb[1]; crgb[2] = rgb[2]; ca = a;
+        }
+        for (int ch = 0; ch < 3; ++ch) { fk[i][ch] = rgb[ch].k; fc[i][ch] = rgb[ch].c; }
+        fk[i][3] = a.k; fc[i][3] = a.c;
+    }
+}
 static int fold_all(const float *shade, int stride, int n, NV *out, int textured)
 {
     float km_rgb = 0, cm_rgb = 0, km_a = 0, cm_a = 0;
+    fold_n(shade, stride, n);
     for (int i = 0; i < n; ++i) {
-        fold(shade + i * stride, fk[i], fc[i]);
         if (!textured) { for (int ch = 0; ch < 4; ++ch) { fc[i][ch] += fk[i][ch]; fk[i][ch] = 0; } continue; }
         for (int ch = 0; ch < 3; ++ch) {
             float a = fabsf(fk[i][ch]), b = fabsf(fc[i][ch]);
@@ -435,7 +487,7 @@ void OGL_UpdateStates()
     } else { tri_dfunc = GL_ALWAYS; tri_dmask = 0; }
     if (gDP.changed & (CHANGED_RENDERMODE | CHANGED_CYCLETYPE)) blend_mode();
     if (((gSP.changed & CHANGED_TEXTURE) || (gDP.changed & (CHANGED_TILE | CHANGED_TMEM))) && tex_tile >= 0) {
-        TextureCache_Update(tex_tile);
+        uint32_t t0 = n64_usec(); TextureCache_Update(tex_tile); nano_gl_us_tu += n64_usec() - t0;
     }
     gDP.changed &= CHANGED_TILE | CHANGED_TMEM;
     gSP.changed &= CHANGED_TEXTURE | CHANGED_MATRIX;
@@ -452,6 +504,35 @@ static inline int textured_now(void)
 }
 
 /* ---------------- drawing ---------------- */
+#ifndef N64_NEAR_CLIP
+#define N64_NEAR_CLIP 0
+#endif
+#if N64_NEAR_CLIP
+/* Triangles that cross the near plane (some z < -w) appear exactly when a race starts in
+ * MK64 and RR64 (camera low behind the car: road under and behind it), and from that frame
+ * on every GPU scene failed on the device (TA overflow 0x20 after ~8 ms). They are clipped
+ * here, on the CPU, against z + w >= 0 and w >= NEAR_W, so the TA only sees vertices in front
+ * of the camera. Clip-space interpolation of every attribute is exact (the GPU then
+ * interpolates perspective-correctly). Few per frame (2..76), so the cost is small. */
+#define NEAR_W 1e-5f
+struct CV { float p[6]; float s[4]; };   /* x y z w u v, shade r g b a */
+static int clip_poly(const CV *in, int n, CV *out, int plane)
+{
+    int m = 0;
+    for (int i = 0; i < n; ++i) {
+        const CV &a = in[i], &b = in[(i + 1) % n];
+        float da = plane ? a.p[3] - NEAR_W : a.p[2] + a.p[3], db = plane ? b.p[3] - NEAR_W : b.p[2] + b.p[3];
+        if (da >= 0.0f) out[m++] = a;
+        if ((da >= 0.0f) != (db >= 0.0f)) {
+            float t = da / (da - db);
+            CV &o = out[m++];
+            for (int k = 0; k < 6; ++k) o.p[k] = a.p[k] + (b.p[k] - a.p[k]) * t;
+            for (int k = 0; k < 4; ++k) o.s[k] = a.s[k] + (b.s[k] - a.s[k]) * t;
+        }
+    }
+    return m;
+}
+#endif
 void OGL_AddTriangle(int v0, int v1, int v2)
 {
     OGL.triangles.elements[OGL.triangles.num++] = v0;
@@ -480,11 +561,23 @@ void OGL_DrawTriangles()
         }
         if (++stamp_gen == 0) { memset(stamp, 0, sizeof stamp); stamp_gen = 1; }
         int n = 0, ni = 0;
-        static float shade[VERTBUFF_SIZE][4];
+        static float shade[VERTBUFF_SIZE + 4][4];
+#if N64_NEAR_CLIP
+        static uint8_t near_idx[64][3]; int nnear = 0;
+#endif
         for (int i = 0; i + 2 < OGL.triangles.num; i += 3) {
             const GLubyte *e = &OGL.triangles.elements[i];
             const SPVertex *a = &OGL.triangles.vertices[e[0]], *b = &OGL.triangles.vertices[e[1]], *c = &OGL.triangles.vertices[e[2]];
             if (a->clip & b->clip & c->clip) continue;       /* wholly outside one frustum side */
+#if N64_NEAR_CLIP
+            int near_tri = (a->z < -a->w) | (b->z < -b->w) | (c->z < -c->w) | (a->w < NEAR_W) | (b->w < NEAR_W) | (c->w < NEAR_W);
+            if (near_tri && (a->z < -a->w) & (b->z < -b->w) & (c->z < -c->w)) continue;   /* wholly behind the near plane */
+#endif
+            {
+                int nz = (a->z < -a->w) | (b->z < -b->w) | (c->z < -c->w), nw = (a->w <= 0.0f) | (b->w <= 0.0f) | (c->w <= 0.0f);
+                nano_gl_geo[6] += (unsigned)nz; nano_gl_geo[7] += (unsigned)nw; nano_gl_geo[3] += (unsigned)nz; ++geo_tris;
+                if (!(a->w == a->w && b->w == b->w && c->w == c->w && a->x - a->x == 0.0f && b->x - b->x == 0.0f && c->x - c->x == 0.0f)) ++nano_gl_geo[4];
+            }
             for (int j = 0; j < 3; ++j) {
                 unsigned v = e[j];
                 if (stamp[v] != stamp_gen) {
@@ -497,9 +590,38 @@ void OGL_DrawTriangles()
                     shade[n][0] = s->r; shade[n][1] = s->g; shade[n][2] = s->b; shade[n][3] = s->a;
                     ++n;
                 }
+#if N64_NEAR_CLIP
+                if (near_tri) { if (nnear < 64) near_idx[nnear][j] = remap[v]; continue; }
+#endif
                 nidx[ni++] = remap[v];
             }
+#if N64_NEAR_CLIP
+            if (near_tri && nnear < 64) ++nnear;
+#endif
         }
+#if N64_NEAR_CLIP
+        /* the near-crossing triangles, clipped: a fan of up to 5 new vertices each */
+        for (int t = 0; t < nnear && n + 5 <= 255 && ni + 9 <= ELEMBUFF_SIZE; ++t) {
+            CV poly[3], p1[8], p2[8];
+            for (int j = 0; j < 3; ++j) {
+                const NV &o = nv[near_idx[t][j]]; const float *sh = shade[near_idx[t][j]];
+                poly[j].p[0] = o.x; poly[j].p[1] = o.y; poly[j].p[2] = o.z; poly[j].p[3] = o.w; poly[j].p[4] = o.u; poly[j].p[5] = o.v;
+                for (int k = 0; k < 4; ++k) poly[j].s[k] = sh[k];
+            }
+            int m = clip_poly(poly, 3, p1, 0);
+            if (m >= 3) m = clip_poly(p1, m, p2, 1);
+            if (m < 3) continue;
+            if (m > 5) m = 5;
+            int base = n;
+            for (int j = 0; j < m; ++j, ++n) {
+                NV *o = &nv[n];
+                o->x = p2[j].p[0]; o->y = p2[j].p[1]; o->z = p2[j].p[2]; o->w = p2[j].p[3]; o->u = p2[j].p[4]; o->v = p2[j].p[5];
+                for (int k = 0; k < 4; ++k) shade[n][k] = p2[j].s[k];
+            }
+            for (int j = 1; j + 1 < m; ++j) { nidx[ni++] = (GLubyte)base; nidx[ni++] = (GLubyte)(base + j); nidx[ni++] = (GLubyte)(base + j + 1); }
+            ++nano_gl_geo[8];
+        }
+#endif
         if (ni) {
             if (textured) ++nano_gl_probe[5];
             int p = fold_all(&shade[0][0], 4, n, nv, textured);
@@ -509,6 +631,12 @@ void OGL_DrawTriangles()
             set_cull(tri_cull, tri_cullmode);
             set_depth(tri_dtest, tri_dfunc, tri_dmask);
             set_blend(tri_blend, tri_sf, tri_df);
+            {   /* diag: draws whose GL state equals the previous draw's (could be merged) */
+                unsigned key[10] = { (unsigned)p, (unsigned)tex_tile, textured ? ct->glName : 0u, (unsigned)gs.vp[0], (unsigned)gs.vp[2] << 16 | (unsigned)gs.vp[3],
+                                     (unsigned)gs.cull, (unsigned)gs.dtest << 8 | (unsigned)gs.dmask, (unsigned)gs.dfunc, (unsigned)gs.blend, (unsigned)gs.sf << 16 | (unsigned)gs.df };
+                if (last_kind == 1 && !memcmp(key, last_key, sizeof key)) ++nano_gl_geo[9];
+                memcpy(last_key, key, sizeof key); last_kind = 1;
+            }
             uint32_t td = n64_usec();
             glDrawElements(GL_TRIANGLES, ni, GL_UNSIGNED_BYTE, nidx);
             nano_gl_us_draw += n64_usec() - td;
@@ -565,7 +693,7 @@ void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
     for (int i = 0; i < 4; ++i) rv[i].u = rv[i].v = 0;
     set_arrays(rv); gs.arr = 0;
     rect_state(tri_dtest && gDP.otherMode.cycleType <= G_CYC_2CYCLE);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    last_kind = 0; glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     ++frame_draws; ++nano_gl_draws;
     n64_us_rdp += n64_usec() - t0;
 }
@@ -591,11 +719,12 @@ void OGL_DrawTexturedRect(float ulx, float uly, float lrx, float lry, float uls,
         if (ct->maskS && !ct->mirrorS && fmodf(s0, (float)ct->width) == 0.0f) { s3 -= s0; s0 = 0.0f; }
         if (ct->maskT && !ct->mirrorT && fmodf(t0f, (float)ct->height) == 0.0f) { t3 -= t0f; t0f = 0.0f; }
         glActiveTexture(GL_TEXTURE0 + u);
-        if (s0 >= 0.0f && s3 <= (float)ct->width) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        if (t0f >= 0.0f && t3 <= (float)ct->height) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        /* through the texture cache, which remembers each texture's parameters */
+        if (s0 >= 0.0f && s3 <= (float)ct->width) TextureCache_Param(u, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        if (t0f >= 0.0f && t3 <= (float)ct->height) TextureCache_Param(u, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         if (gDP.otherMode.cycleType == G_CYC_COPY && !config.texture.forceBilinear) {
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            TextureCache_Param(u, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            TextureCache_Param(u, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         }
         s0 *= ct->scaleS; s3 *= ct->scaleS; t0f *= ct->scaleT; t3 *= ct->scaleT;
     }
@@ -607,7 +736,7 @@ void OGL_DrawTexturedRect(float ulx, float uly, float lrx, float lry, float uls,
     use_prog(p, tex_tile);
     set_arrays(rv); gs.arr = 0;
     rect_state(tri_dtest && gDP.otherMode.cycleType <= G_CYC_2CYCLE);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    last_kind = 0; glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     ++frame_draws; ++nano_gl_draws;
     n64_us_rdp += n64_usec() - t0;
 }
@@ -620,7 +749,7 @@ void OGL_ClearDepthBuffer()
     if (!frame_draws) {
         set_depth(gs.dtest == 1, gs.dfunc, 1);
         glClearDepthf(1.0f);
-        glClear(GL_DEPTH_BUFFER_BIT);
+        last_kind = 0; glClear(GL_DEPTH_BUFFER_BIT);
         return;
     }
     /* far-plane quad that writes depth and keeps the colour */
@@ -632,7 +761,7 @@ void OGL_ClearDepthBuffer()
     set_cull(0, 0);
     set_depth(1, GL_ALWAYS, 1);
     set_blend(1, GL_ZERO, GL_ONE);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    last_kind = 0; glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     ++frame_draws;
 }
 
@@ -642,7 +771,7 @@ void OGL_ClearColorBuffer(float *color)
     if (!gl_ready) return;
     if (!frame_draws) {
         glClearColor(color[0], color[1], color[2], 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
+        last_kind = 0; glClear(GL_COLOR_BUFFER_BIT);
         return;
     }
     rect_xy(rv, 0, 0, (float)VI.width, (float)VI.height, 0.0f);
@@ -654,14 +783,21 @@ void OGL_ClearColorBuffer(float *color)
     set_cull(0, 0);
     set_depth(0, GL_ALWAYS, 0);
     set_blend(0, 0, 0);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    last_kind = 0; glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     ++frame_draws;
 }
 
 /* ---------------- frames ---------------- */
 static inline uint16_t to565(uint32_t v) { return (uint16_t)(((v >> 8) & 0xf800) | ((v >> 5) & 0x7e0) | ((v >> 3) & 0x1f)); }
 static uint8_t row_rgba[320 * 4];
+#ifndef N64_ALIAS_READBACK
+#define N64_ALIAS_READBACK 0   /* off by default since the 362b9e8c device failure (see the Makefile) */
+#endif
+#ifndef N64_MK64_FIX
+#define N64_MK64_FIX 0
+#endif
 static GLuint sweep_tex;   /* see OGL_SwapBuffers */
+static unsigned alias_rec0;   /* recoveries when the alias readback started */
 /* invalidate D-cache lines of a cached alias range (32-byte lines; read-only use, so no dirty data is lost) */
 static void dcache_drop(const void *p, uintptr_t bytes)
 {
@@ -673,6 +809,11 @@ static void dcache_drop(const void *p, uintptr_t bytes)
 void OGL_SwapBuffers()
 {
     if (!gl_ready || !frame_draws) return;
+    if (nano_gl_geo[6] > nano_gl_geo[0]) nano_gl_geo[0] = nano_gl_geo[6];
+    if (nano_gl_geo[7] > nano_gl_geo[1]) nano_gl_geo[1] = nano_gl_geo[7];
+    if (geo_tris > nano_gl_geo[2]) nano_gl_geo[2] = geo_tris;
+    if (frame_draws > nano_gl_geo[5]) nano_gl_geo[5] = frame_draws;
+    nano_gl_geo[6] = nano_gl_geo[7] = geo_tris = 0; last_kind = 0;
     /* Two read-back pixels end the frame and identify the target: qbuf(0) (queued EGL) or
      * the app's lcd_back (not queued). A match on both lets the copy read the target directly
      * (one pass) instead of 240 row reads through the rotation in glReadPixels. */
@@ -693,15 +834,18 @@ void OGL_SwapBuffers()
      * occasional slow frame that times out is recovered and does not count up for ever), or
      * readbacks failing for 20 frames and 2 s in a row. */
     if ((nano_gl_frames - rec_frame) >= 600u) { rec_frame = nano_gl_frames; rec_base = gl2_egl_recoveries(); }
-    if (gl2_egl_recoveries() - rec_base >= 8u) nano_gl_failed = 2;
+    if (!N64_NEVER_SOFT && gl2_egl_recoveries() - rec_base >= 8u) nano_gl_failed = 2;
     if (read_bad) {   /* no picture this frame: keep the last one */
         if (!bad_frames) bad_since = n64_usec();
         if (++bad_frames > nano_gl_bad[7]) nano_gl_bad[7] = bad_frames;
-        if (bad_frames >= 20u && n64_usec() - bad_since >= 2000000u) nano_gl_failed = 1;
+        /* the failed scene's kernel timings (us): [0] TA wait, [1] ISP wait, [2] render total, [3] count */
+        if (n64_mbx_timings && bad_frames == 1u) { uint32_t tm[12]; n64_mbx_timings(tm); nano_gl_failtm[0] = tm[2]; nano_gl_failtm[1] = tm[5]; nano_gl_failtm[2] = tm[8]; ++nano_gl_failtm[3]; }
+        /* N64_NEVER_SOFT: soft RDP is unplayable, so only give up when the GPU never showed a picture */
+        if (bad_frames >= 20u && n64_usec() - bad_since >= (N64_NEVER_SOFT ? 5000000u : 2000000u) && (!N64_NEVER_SOFT || !good_frames)) nano_gl_failed = 1;
         frame_draws = 0; ++nano_gl_frames;
         return;
     }
-    bad_frames = 0;
+    bad_frames = 0; ++good_frames;
     glReadPixels((GLint)sx, (GLint)sy, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p1);
     direct_target = 0;
     for (int k = 0; k < 2 && !direct_target; ++k) {
@@ -716,16 +860,40 @@ void OGL_SwapBuffers()
          * invalidated before, and dropped after, so nothing stale stays). */
         const uint32_t *src = direct_target;
         const uintptr_t t = (uintptr_t)direct_target, bytes = 320u * 240u * 4u;
-        int alias = n64_gpu_alias && t >= 0x08a00000u && t + bytes <= 0x0a000000u;
-        if (alias) { src = (const uint32_t *)(t + n64_gpu_alias); dcache_drop(src, bytes); }
-        /* 16 columns at a time: 16 sequential source streams, one destination line per row */
-        for (unsigned x0 = 0; x0 < 320; x0 += 16) {
-            const uint32_t *s = src + x0 * 240;
-            uint16_t *d = n64_picture + 239 * 320 + x0;
-            for (unsigned y = 0; y < 240; ++y, d -= 320)
-                for (unsigned k = 0; k < 16; ++k) d[k] = to565(s[k * 240 + y]);
+        /* The alias is checked every frame: 8 words spread over the frame must equal the
+         * uncached ones, else the frame is copied again uncached. 3 mismatches, or 2 GPU
+         * recoveries while it is on, turn it off for the session (counted in nano_gl_alias). */
+        if (nano_gl_alias[0] == 0u) { nano_gl_alias[0] = !N64_ALIAS_READBACK ? 5u : n64_gpu_alias ? 1u : 3u; alias_rec0 = gl2_egl_recoveries(); }
+        if (nano_gl_alias[0] == 1u && gl2_egl_recoveries() - alias_rec0 >= 2u) nano_gl_alias[0] = 4u;
+        int alias = nano_gl_alias[0] == 1u && t >= 0x08a00000u && t + bytes <= 0x0a000000u;
+        for (int pass = 0; pass < 2; ++pass) {
+            src = direct_target;
+            if (!alias) {   /* uncached, as in 2647e4f0 */
+                for (unsigned x = 0; x < 320; ++x) {
+                    const uint32_t *s = direct_target + x * 240;
+                    uint16_t *d = n64_picture + 239 * 320 + x;
+                    for (unsigned y = 0; y < 240; ++y, d -= 320) *d = to565(s[y]);
+                }
+                break;
+            }
+            src = (const uint32_t *)(t + n64_gpu_alias); dcache_drop(src, bytes);
+            /* 16 columns at a time: 16 sequential source streams, one destination line per row */
+            for (unsigned x0 = 0; x0 < 320; x0 += 16) {
+                const uint32_t *s = src + x0 * 240;
+                uint16_t *d = n64_picture + 239 * 320 + x0;
+                for (unsigned y = 0; y < 240; ++y, d -= 320)
+                    for (unsigned k = 0; k < 16; ++k) d[k] = to565(s[k * 240 + y]);
+            }
+            int miss = 0;
+            for (unsigned i = 0; i < 8u; ++i) {
+                unsigned w = (i * 9601u + nano_gl_frames * 131u) % (320u * 240u);
+                miss |= src[w] != ((const volatile uint32_t *)direct_target)[w];
+            }
+            dcache_drop(src, bytes);
+            if (!miss) break;
+            if (++nano_gl_alias[1] >= 3u) nano_gl_alias[0] = 2u;
+            alias = 0;   /* copy this frame again, uncached */
         }
-        if (alias) dcache_drop(src, bytes);
     } else {
         ++nano_gl_soft;
         for (unsigned y = 0; y < 240; ++y) {
@@ -747,7 +915,9 @@ void OGL_SwapBuffers()
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, sweep_tex);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-        glBindTexture(GL_TEXTURE_2D, cache.current[0] ? cache.current[0]->glName : 0);
+        TextureCache_Forget(0);
+        if (cache.current[0]) TextureCache_Bind(0, cache.current[0]);
+        else glBindTexture(GL_TEXTURE_2D, 0);
         (void)glGetError();
     }
     frame_draws = 0;
@@ -945,7 +1115,8 @@ extern "C" int nano_gl_open(u8 *rdram, u8 *dmem, u8 *imem, u32 **regs, u8 *heade
     tri_blend = 0; tri_dtest = 0; tri_dfunc = GL_ALWAYS; tri_dmask = 0; tri_cull = 0; tri_skip = 0;
     dec_cycle = 99;
     frame_draws = 0;
-    sweep_tex = 0; glGenTextures(1, &sweep_tex); if (glGetError() != GL_NO_ERROR) sweep_tex = 0;
+    sweep_tex = 0;
+    if (N64_MK64_FIX) { glGenTextures(1, &sweep_tex); if (glGetError() != GL_NO_ERROR) sweep_tex = 0; }
     gl_ready = 1;
     return direct_target ? 1 : 2;
 }

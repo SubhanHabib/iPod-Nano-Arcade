@@ -168,6 +168,7 @@ static void swap_words(uint8_t *p, unsigned bytes)
 
 #define PICTURE_BYTES (320u * 240u * 2u)
 #define HASH_BYTES (65536u * 2u * sizeof(void *))
+unsigned n64_tc_mb(void) { return TC_BYTES >> 20; }
 unsigned n64_core_bytes(void) { return (n64_ram_ext ? 0u : RAM_BYTES + 4096) + TC_BYTES + 4096 + STACK_BYTES + SAVE_BYTES + PICTURE_BYTES + HASH_BYTES; }
 
 static int core_blocks(void)
@@ -361,6 +362,9 @@ static void scanout(void) { scan_picture(); ++n64_frames; }
 /* GPU path: a picture the CPU wrote straight into RDRAM (no display list: DK64's
  * "Expansion Pak not installed", some boot and error screens) never reaches GL. After 30
  * video interrupts without a GL picture, show the VI framebuffer if its contents changed. */
+#ifndef N64_CPU_PICTURE
+#define N64_CPU_PICTURE 0   /* off by default since the 362b9e8c device failure (see the Makefile) */
+#endif
 static unsigned gl_idle_vis;
 static uint32_t fb_sum = 1u;
 static void gpu_cpu_picture(void)
@@ -422,7 +426,7 @@ void new_vi(void)
         ++n64_frames; nano_gl_vi();
         if (nano_gl_failed) n64_gpu = 0;   /* GPU trouble: the software RDP (rokuyon) takes over */
         else if (n64_pictures != p) gl_idle_vis = 0, fb_sum = 1u;
-        else if (++gl_idle_vis >= 30u) gpu_cpu_picture();
+        else if (N64_CPU_PICTURE && ++gl_idle_vis >= 30u) gpu_cpu_picture();
     } else scanout();
     n64_us_vi += n64_usec() - t0;
     back_to_app();

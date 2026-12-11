@@ -3,7 +3,8 @@
 #   stable: build/stage-stable/Apps/{NanoOS Arcade.nanoapp, Data/Arcade}          (7 consoles)
 #   beta:   build/stage-beta/Apps/{NanoOS Arcade Beta.nanoapp, Data/ArcadeBeta}   (all 9)
 # Builds first (see README.md): the front end, kernel, launcher and every core for that app.
-# The icon and manifest are made here, with the NanoApps tools (Pillow and pyelftools needed).
+# The icon (.deps/arcade-nanoos/tools/icon-home.png: the round home-screen icon mkicon.py made) and manifest are made
+# here, with the NanoApps tools (Pillow and pyelftools needed).
 # Usage: tools/stage.sh stable|beta [nanoapps dir]   (default: $NANOAPPS_DIR, else ../NanoApps)
 # Then:  tools/package-release.sh <version> stable|beta
 set -eu
@@ -40,6 +41,6 @@ if [ "$MODE" = beta ]; then
 fi
 
 cp "$ROOT/launcher/$L/nanoosarcade.hbapp" "$APP/app.hbapp"
-"$PY" "$ROOT/tools/png2icon.py" "$NANOAPPS" "$D/arcade-nanoos/tools/icon.png" "$APP/icon.bin" >/dev/null
+"$PY" "$ROOT/tools/png2icon.py" "$NANOAPPS" "$D/arcade-nanoos/tools/icon-home.png" "$APP/icon.bin" >/dev/null
 "$PY" "$D/arcade-nanoos/tools/mkmanifest.py" "$NANOAPPS" "$APP" "$ID" "$LABEL"
 (cd "$STAGE" && find Apps -type f | sort | while read -r f; do shasum "$f"; done)

@@ -41,6 +41,7 @@
 #include "../libpcsxcore/database.h"
 #include "../plugins/dfsound/out.h"
 #include "../plugins/dfsound/spu_config.h"
+#include "../plugins/gpulib/gpu_vram.h"
 #include "cspace.h"
 #include "main.h"
 #include "menu.h"
@@ -432,7 +433,8 @@ static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
    u32 vram_mask = enhres ? ~0 : 0xfffff;
    int w_blit = min(w, vout_width);
    int port = 0, hwrapped;
-   int sstride = 2048;
+   int sstride = VRAM_PITCH_B;   /* gpu_vram.h: VRAM rows may be padded */
+   const int vram_end = 512 * VRAM_PITCH_B;
 
    if (vram == NULL || dims_changed || (in_enable_crosshair[0] + in_enable_crosshair[1]) > 0)
    {
@@ -449,7 +451,7 @@ static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
    }
 
    if (h >= vout_height * 3 / 2) {
-      sstride = 4096;
+      sstride = 2 * VRAM_PITCH_B;
       h /= 2;
    }
    h = min(h, vout_height);
@@ -457,19 +459,26 @@ static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
 
    for (h1 = h; h1-- > 0; dest += dstride) {
       bgr_to_fb(dest, vram + vram_ofs, w_blit);
-      vram_ofs = (vram_ofs + sstride) & vram_mask;
+      vram_ofs += sstride;
+      if (!enhres && vram_ofs >= vram_end)   /* wrap at row 512 */
+         vram_ofs -= vram_end;
    }
+   (void)vram_mask;
 
-   hwrapped = (vram_ofs & 2047) + w * bytes_pp_s - 2048;
+   hwrapped = (vram_ofs % VRAM_PITCH_B) + w * bytes_pp_s - 2048;
    if (!enhres && hwrapped > 0) {
       // this is super-rare so just fix-up
       w_blit = hwrapped / bytes_pp_s;
-      vram_ofs = (vram_ofs - h * sstride) & 0xff800;
+      vram_ofs -= h * sstride + vram_ofs % VRAM_PITCH_B;   /* first row, x 0 */
+      while (vram_ofs < 0)
+         vram_ofs += vram_end;
       dest -= dstride * h;
       dest += (w - hwrapped / bytes_pp_s) * bytes_pp;
       for (h1 = h; h1-- > 0; dest += dstride) {
          bgr_to_fb(dest, vram + vram_ofs, w_blit);
-         vram_ofs = (vram_ofs + sstride) & 0xfffff;
+         vram_ofs += sstride;
+         if (vram_ofs >= vram_end)
+            vram_ofs -= vram_end;
       }
    }
 
