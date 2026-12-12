@@ -17,6 +17,7 @@
 #include "library.h"
 
 #define ARCADE_VERSION "1.0"
+#define ARCADE_AUTHOR "NotSoConceptual"
 #ifndef ARCADE_DIR   /* the app's own data folder; the Makefile sets it from ARCADE_DATA */
 #define ARCADE_DIR "/Apps/Data/Arcade"
 #endif
@@ -164,6 +165,7 @@ static int order[MAXGAMES], norder;
 static int hero = -1;   /* the Continue game */
 static char toast[64];
 static int mount_rc;
+static int ro_mount;   /* mounted read-only (reused-block or recovered mount): saves fail until a restart */
 static char disk_diag[64];   /* disk_check */
 static uint32_t toast_until;
 
@@ -522,6 +524,9 @@ static void settings_screen(void) {
     row_value(r, n, GREY);
     y += 120 + 8;
     if (save_state <= 0) { if (drawing) text(&F10, 14, y, "Settings not saved: settings.bin missing", FOOT, 0); y += 18; }
+    if (ro_mount) { if (drawing) text(&F10, 14, y, "Saving off until you restart the iPod", FOOT, 0); y += 18; }
+    if (drawing) text(&F10, 14, y, "Arcade " ARCADE_VERSION " by " ARCADE_AUTHOR, FOOT, 0);
+    y += 18;
     content_h[S_SETTINGS] = y + s - 44;
     noclip();
     if (drawing) fill(0, 0, UW, 44, BG);
@@ -657,6 +662,7 @@ static void start_screen(int pct) {
         text_c(&F11, 120, 228 + 16 + 34, s, GREY, 0);
     }
     bar(START_BAR_Y, pct, 0x353537, 0xffffff);
+    text_c(&F10, 120, UH - 22, "by " ARCADE_AUTHOR, GREY, 0);
     if (A->dcache_clean) A->dcache_clean();
     A->lcd_present(); A->lcd_service();
 #ifdef ARCADE_EMU_SCRIPT
@@ -788,6 +794,10 @@ static void disk_check(void) {
 static void say_long(const char *s) { say(s); toast_until = A->usec() + 12000000u; }
 static void rescan(void) {
     char keep[200] = "";
+    if (mount_rc) {   /* the start-up mount failed: try the disk again */
+        mount_rc = nano_fs_mount();
+        ro_mount = !mount_rc && nano_fs_read_only();
+    }
     if (game_sel >= 0) strcpy(keep, games[game_sel].path);
     scan_all();
     game_sel = keep[0] ? find_game(keep) : -1;
@@ -947,11 +957,13 @@ int nano_example_main(const struct nanoos_api *api) {
     if (nano_app_init(api) != 0) return 1;
     int mrc = nano_fs_mount();
     mount_rc = mrc;
+    ro_mount = !mrc && nano_fs_read_only();
     save_load();
     if (mrc == 0) scan_all();
     disk_check();
     build_list();
     returned();
+    if (ro_mount) say_long("Saving off until you restart the iPod");
 #ifdef ARCADE_EMU_SCRIPT
     script_load();
 #endif
