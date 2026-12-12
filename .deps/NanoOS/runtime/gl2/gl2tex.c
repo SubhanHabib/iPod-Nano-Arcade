@@ -4,11 +4,36 @@
 #include "gl2api.h"
 static void terr_at(gl2_ctx *c, uint32_t e, uint32_t line) { if (!c->err) { c->err = e; c->err_site = 0x10000u | line; } }
 #define terr(c, e) terr_at((c), (e), __LINE__)
+#ifdef GL2_BIND_KEEPS_HEADER
+/* Opt-in (the N64 core binds a texture before nearly every draw): selecting a unit, binding a
+ * name or setting a filter/wrap mode changes no GPU-resident state by itself; whatever a draw
+ * needs from it lands in that draw's header words, and the header cache compares those words
+ * exactly. So keep the cached header (a later draw that differs gets a full or delta header);
+ * uploads and deletes still drop it. Only the header-builder memo is cleared, as before. */
+extern const uint32_t *gl2_hdr_memo_out;
+#define GL2_BIND_INVALIDATE(c) ((void)(c), gl2_hdr_memo_out = 0)
+#else
+#define GL2_BIND_INVALIDATE(c) gl2_invalidate_state_cache(c)
+#endif
+#ifdef GL2_TEXTURE_FAST_LOOKUP
+/* Opt-in (the N64 core, ~400 live textures): every bind, parameter call and textured draw
+ * looked its name up by scanning the whole table. A slot per name hash remembers where the
+ * name was last found; a hit is verified, so a stale slot only costs the scan. */
+static uint16_t named_slot[1024];
+#endif
 static gl2_texture_obj *named(gl2_ctx *c, uint32_t name) {
     if (!name) return 0;
+#ifdef GL2_TEXTURE_FAST_LOOKUP
+    uint32_t h = (name ^ (name >> 10)) & 1023u, s = named_slot[h];
+    if (s && s <= GL2_MAX_TEXTURES && c->textures[s - 1u].reserved && c->textures[s - 1u].name == name) return &c->textures[s - 1u];
+    for (uint32_t i = 0; i < GL2_MAX_TEXTURES; ++i)
+        if (c->textures[i].reserved && c->textures[i].name == name) { named_slot[h] = (uint16_t)(i + 1u); return &c->textures[i]; }
+    return 0;
+#else
     for (uint32_t i = 0; i < GL2_MAX_TEXTURES; ++i)
         if (c->textures[i].reserved && c->textures[i].name == name) return &c->textures[i];
     return 0;
+#endif
 }
 static void reserve(gl2_texture_obj *t, uint32_t name) {
     t->name = name; t->reserved = 1; t->used = t->defined = t->size = t->log2size = 0;
@@ -47,7 +72,7 @@ void glGenTextures(gl2_ctx *c, int n, uint32_t *names) {
 void glActiveTexture(gl2_ctx *c, uint32_t texture) {
     if (texture != GL_TEXTURE0 && texture != GL_TEXTURE1) { terr(c, GL_INVALID_ENUM); return; }
     c->active_texture = texture - GL_TEXTURE0;
-    gl2_invalidate_state_cache(c);
+    GL2_BIND_INVALIDATE(c);
 }
 void glBindTexture(gl2_ctx *c, uint32_t target, uint32_t name) {
     if (target != GL_TEXTURE_2D) { terr(c, GL_INVALID_ENUM); return; }
@@ -60,7 +85,7 @@ void glBindTexture(gl2_ctx *c, uint32_t target, uint32_t name) {
         t->used = 1;
     }
     c->texture_binding[c->active_texture] = name; c->texture_managed[c->active_texture] = 1;
-    gl2_invalidate_state_cache(c);
+    GL2_BIND_INVALIDATE(c);
 }
 void glDeleteTextures(gl2_ctx *c, int n, const uint32_t *names) {
     if (n < 0 || (n && !names)) { terr(c, GL_INVALID_VALUE); return; }
@@ -102,7 +127,7 @@ void glTexParameteri(gl2_ctx *c, uint32_t target, uint32_t pname, int value) {
     else supported = (value == GL_CLAMP_TO_EDGE) ? GL_CLAMP_TO_EDGE : GL_REPEAT;
     if ((uint32_t)value != supported) { terr(c, GL_INVALID_OPERATION); return; }
     *p = (uint32_t)value;
-    gl2_invalidate_state_cache(c);
+    GL2_BIND_INVALIDATE(c);
 }
 int glGetTexParameteriv(gl2_ctx *c, uint32_t target, uint32_t pname) {
     gl2_texture_obj *t = bound(c, target); if (!t) return 0;

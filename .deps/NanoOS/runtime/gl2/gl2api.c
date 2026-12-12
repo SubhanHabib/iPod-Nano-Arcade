@@ -97,6 +97,10 @@ static int submit_draw_packet_i(gl2_ctx *c, uint32_t *seg, uint32_t n, uint32_t 
     PT(td);uint32_t dn = hit ? 0u : delta_header(c, seg, prefix);if(gl2_prof_clock)gl2_prof2[1]+=gl2_prof_clock()-td;
     gl2_prof2[4]+=hit?2u:dn?dn+2u:nh;gl2_prof2[5]+=parts_src?parts_words:(n>nh?n-nh:0u);if(!hit&&!dn)++gl2_prof2[6];if(dn)++gl2_prof2[7];
     int (*parts)(const uint32_t *,uint32_t,const void *,uint32_t,void *) = (c->parts_stable && parts_src && c->submit_parts_async) ? c->submit_parts_async : c->submit_parts;
+#if defined GL2_CLIENT_ASYNC && GL2_CLIENT_ASYNC
+    extern uint32_t gl2_client_async_stats[4];
+    if (!(c->parts_stable && parts_src && c->submit_parts_async)) ++gl2_client_async_stats[3];
+#endif
     if (dn && (parts_src || c->submit_parts)) {
         /* Same program and constant layout as the cached header: send only the
          * changed constant records (and the state tail if it changed), then the
@@ -1327,6 +1331,20 @@ static uint32_t *gl2_vertex_convert(const gl2_attribute *const at[5],const uint8
             int fast=at[0]->type==GL_SHORT&&!at[0]->normalized&&at[0]->size>=4&&!(((uintptr_t)bp[0]|at[0]->stride)&1u)
                 &&bp[3]&&at[3]->type==GL_SHORT&&at[3]->normalized&&at[3]->size>=2&&!(((uintptr_t)bp[3]|at[3]->stride)&1u)&&(!two||(at[4]->type==GL_UNSIGNED_BYTE&&at[4]->normalized&&uv1w<=at[4]->size))
                 &&(!nin||(at[1]->type==GL_SHORT&&at[1]->normalized&&at[1]->size>=nin&&!(((uintptr_t)bp[1]|at[1]->stride)&1u)));
+#ifdef GL2_INTERLEAVED_COPY
+            /* Opt-in (the N64 core): float4 position, ubyte4 colour and float2 UV0 interleaved in
+             * exactly the native word order {x,y,z,w,rgba,u,v}. The generic loop's per-component
+             * byte loads become 7 word copies a vertex; the words are bit-identical. */
+            if(!fast&&!nin&&withcol&&(uv0w==2u||!uv0w)&&!two&&!pk&&at[0]->type==GL_FLOAT&&at[0]->size==4&&!(((uintptr_t)bp[0]|at[0]->stride)&3u)
+               &&at[2]->type==GL_UNSIGNED_BYTE&&at[2]->stride==at[0]->stride&&bp[2]==bp[0]+16
+               &&(!uv0w||!bp[3]||(at[3]->type==GL_FLOAT&&at[3]->size>=2&&at[3]->stride==at[0]->stride&&bp[3]==bp[0]+20))){
+                const uint32_t st=at[0]->stride/4u;const uint32_t *b0=(const uint32_t *)(const void *)bp[0];
+                if(!uv0w)for(int i=i0;i<i1;++i){const uint32_t *s=b0+indices[i]*st;o[0]=s[0];o[1]=s[1];o[2]=s[2];o[3]=s[3];o[4]=s[4];o+=5;}
+                else if(bp[3])for(int i=i0;i<i1;++i){const uint32_t *s=b0+indices[i]*st;o[0]=s[0];o[1]=s[1];o[2]=s[2];o[3]=s[3];o[4]=s[4];o[5]=s[5];o[6]=s[6];o+=7;}
+                else for(int i=i0;i<i1;++i){const uint32_t *s=b0+indices[i]*st;o[0]=s[0];o[1]=s[1];o[2]=s[2];o[3]=s[3];o[4]=s[4];o[5]=0u;o[6]=0u;o+=7;}
+                return o;
+            }
+#endif
             if(fast){
                 const float rcp=1.0f/65535.0f;static float lut255[256];static int lut_ready;if(!lut_ready){for(unsigned v_=0;v_<256;++v_)lut255[v_]=(float)v_/255.0f;lut_ready=1;}
                 for(int i=i0;i<i1;++i){
@@ -1423,6 +1441,25 @@ static const uint16_t *prim_len;static uint32_t prim_count;static void *prim_ent
 #if GL2_VCACHE_WORDS
 static uint32_t vcache[GL2_VCACHE_WORDS];static uint32_t vcache_used,vcache_epoch=1;
 #endif
+/* Opt-in (GL2_CLIENT_ASYNC = ring words, 0/undefined = off; only the N64 build sets it):
+ * client-array GL_TRIANGLES draws are converted into a ring and queued whole with
+ * submit_parts_async, so the kernel's FIQ/DMA feeder streams their vertex words while the
+ * application runs. A span is only overwritten after submit_sync has drained the queue. */
+#ifndef GL2_CLIENT_ASYNC
+#define GL2_CLIENT_ASYNC 0u
+#endif
+/* Opt-in with GL2_CLIENT_ASYNC (N64 build only): also queue fans and short strips (one packet,
+ * e.g. 4-vertex rectangles), and route sequential draws through the fused converter so they
+ * queue too. Each synchronous packet otherwise drains the whole queue first (kernel fa_sync). */
+#ifndef GL2_CLIENT_ASYNC_MODES
+#define GL2_CLIENT_ASYNC_MODES 0
+#endif
+#define GL2_CA_MODE_OK(mode,count) ((mode)==GL_TRIANGLES||(GL2_CLIENT_ASYNC_MODES&&((mode)==GL_TRIANGLE_FAN||((mode)==GL_TRIANGLE_STRIP&&(count)<=GL2_STRIP_CHUNK))))
+#if GL2_CLIENT_ASYNC
+static uint32_t ca_ring[GL2_CLIENT_ASYNC];static uint32_t ca_used;
+uint32_t gl2_client_async_stats[4];     /* draws queued, words queued, ring syncs, packets sent synchronously */
+uint32_t gl2_client_async_on = 1u;      /* the app may turn the queue off at run time (0 = synchronous) */
+#endif
 #if GL2_VCACHE_WORDS && GL2_STRIP_POOL_WORDS
 static int vc_slot(const gl2_strip_entry *se,uint32_t sig){   /* the entry's cached stream for this signature, or -1 */
     for(int k=0;k<2;++k)if(se->vc_epoch[k]==vcache_epoch&&se->vc_sig[k]==sig)return k;
@@ -1439,7 +1476,13 @@ static int draw_gather(gl2_ctx *c, gl2_prog_obj *P, uint32_t mode, int count, co
     /* Consecutive aligned float arrays can be packed straight from their
      * validated source, avoiding a second copy through the gather scratch.
      * Each other attribute retains the existing typed/default conversion. */
-    if(!c->soft_target&&!prim_entry&&GL2_UV0W(&P->prog)==2u){
+    int seq_try=!c->soft_target&&!prim_entry&&GL2_UV0W(&P->prog)==2u;
+#if GL2_CLIENT_ASYNC && GL2_CLIENT_ASYNC_MODES
+    /* the fused path below queues this draw instead (same native words, no queue drain) */
+    if(seq_try&&gl2_client_async_on&&GL2_CA_MODE_OK(mode,count)&&c->submit_parts_async&&c->submit_parts&&c->submit_sync&&c->state_cache_enabled
+       &&!P->prog.has_constp&&P->prog.normal_input<=4&&(uint32_t)count*GL2_VW(&P->prog)<=GL2_CLIENT_ASYNC)seq_try=0;
+#endif
+    if(seq_try){
         unsigned sequential=1;for(int i=1;i<count;++i)if(indices[i]!=indices[0]+(uint32_t)i){sequential=0;break;}
         if(sequential){
             gl2_vertex_view views[5]={{pos,4},{normals,4},{col,4},{uv0,2},{uv1,2}};
@@ -1517,6 +1560,21 @@ static int draw_gather(gl2_ctx *c, gl2_prog_obj *P, uint32_t mode, int count, co
                     if(vc_submit(c,P,(uint32_t)header,vcache+se->vc_off[slot],prim_len,prim_count,(uint32_t)count)){err(c,GL_INVALID_OPERATION);return -1;}
                     return 0;
                 }
+            }
+#endif
+#if GL2_CLIENT_ASYNC
+            if(gl2_client_async_on&&GL2_CA_MODE_OK(mode,count)&&!prim_len&&c->submit_parts_async&&c->submit_parts&&c->submit_sync&&c->state_cache_enabled&&(uint32_t)count*vw<=GL2_CLIENT_ASYNC){
+                const uint32_t words=(uint32_t)count*vw;
+                if(ca_used+words>GL2_CLIENT_ASYNC){c->submit_sync(c->submit_user);ca_used=0;++gl2_client_async_stats[2];}   /* nothing queued may still read the ring */
+                uint32_t *o=ca_ring+ca_used;
+                gl2_vertex_convert(at,bp,nin,withcol,uv0w,uv1w,(unsigned)(P->prog.pack_pos|P->prog.pack_uv1<<1),indices,0,count,o);
+                PA(6,tf);
+                c->parts_stable=1;
+                const int r=submit_draw_packet(c,c->seg,(uint32_t)header,(uint32_t)header,o,words);
+                c->parts_stable=0;
+                if(r){err(c,GL_INVALID_OPERATION);return -1;}
+                ca_used+=words;++gl2_client_async_stats[0];gl2_client_async_stats[1]+=words;
+                return 0;
             }
 #endif
             const uint32_t nprim=prim_len?prim_count:1u;
@@ -2258,7 +2316,13 @@ void glReadPixels(gl2_ctx *c,int x,int y,int width,int height,uint32_t format,ui
         }
         return;
     }
-    if(c->read_pixels){if(c->read_pixels(c,x,y,width,height,format,type,pack,pixels,c->read_pixels_user))err(c,GL_INVALID_OPERATION);return;}
+    if(c->read_pixels){if(c->read_pixels(c,x,y,width,height,format,type,pack,pixels,c->read_pixels_user))err(c,GL_INVALID_OPERATION);
+#if GL2_CLIENT_ASYNC && GL2_CLIENT_ASYNC_MODES
+        /* frame end: once the queue is drained no DMA reads the ring, so the next frame starts it
+         * from the top (without this a frame's draws wrapped it and waited for the GPU mid-frame) */
+        if(c->submit_sync){c->submit_sync(c->submit_user);ca_used=0;}
+#endif
+        return;}
     err(c,GL_INVALID_OPERATION);
 }
 void glCopyTexImage2D(gl2_ctx *c,uint32_t target,int level,uint32_t internalformat,int x,int y,int width,int height,int border){
