@@ -1484,11 +1484,15 @@ void ps1gpu_frame(void) {
         if (probe <= PROBE_RUN) { probe_sum += r; ++probe_n; }
         uint32_t home = 0; for (unsigned i = 0; i < HIST; ++i) home += hist[i];
         home /= HIST;
-        /* hopeless already (far slower than home): stop early, the frames show */
-        int lost = probe <= PROBE_RUN && r > home * 4u + 8000u;
+        /* hopeless already (far slower than home): stop early, the frames show. On the average of at
+           least 2 counted frames, not one frame: a single slow frame (a texture eviction, the first
+           picture into a cold buffer) used to end an MBX probe that would have won. */
+        int lost = probe <= PROBE_RUN && probe_n >= 2u && probe_sum / probe_n > home * 4u + 8000u;
         if (--probe && !lost) return;
         uint32_t avg = probe_n ? probe_sum / probe_n : 0xffffffffu;
         if (home_gpu) { st[41] = avg; st[42] = home; } else { st[41] = home; st[42] = avg; }
+        st[72] += (uint32_t)lost;
+        st[73] = (uint32_t)lost | (uint32_t)(!lost && probe_n && avg + home / 16u + 200u < home) << 1 | (uint32_t)!home_gpu << 2;
         ALOG((uint32_t)home_gpu << 31 | (uint32_t)lost << 30 | (uint32_t)(!lost && probe_n && avg + home / 16u + 200u < home) << 29, avg, home);
         if (!lost && probe_n && avg + home / 16u + 200u < home) {   /* the other one is cheaper: it becomes home */
             home_gpu = !home_gpu; ++st[40]; period = 240u;

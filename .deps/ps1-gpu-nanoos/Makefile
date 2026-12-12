@@ -19,6 +19,9 @@ endif
 ifdef PS1_FORCE_UNAI   # A/B: make PS1_FORCE_UNAI=1 draws with unai only (as renderer.txt = cpu)
 APP_CPPFLAGS += -DPS1_FORCE_UNAI=1
 endif
+ifdef PS1_FORCE_GPU    # A/B: make PS1_FORCE_GPU=1 draws with the MBX only (as renderer.txt = gpu)
+APP_CPPFLAGS += -DPS1_FORCE_GPU=1
+endif
 # unai GPU (ARM-tuned); ../nano-pcsx is the peops build
 ifeq ($(DRC),1)
 PCSX ?= $(abspath ../nano-pcsx-drc)

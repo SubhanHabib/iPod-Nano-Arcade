@@ -491,6 +491,9 @@ int nano_example_main(const struct nanoos_api *api) {
 #ifdef PS1_FORCE_UNAI   /* A/B build: unai only, the MBX is never opened */
         mode = -1;
 #endif
+#ifdef PS1_FORCE_GPU    /* A/B build: the MBX always, as renderer.txt = gpu (gpu_off still wins) */
+        if (!off) mode = PS1GPU_GPU;
+#endif
         int gr = mode < 0 ? 1 : ps1gpu_start(A, mode);
         gpu_state = mode < 0 ? (off ? "off" : "cpu") : gr ? "failed" : mode == PS1GPU_GPU ? "gpu" : "auto";
         text("\nGPU "); text(gpu_state); word((uint32_t)gr); publish();
@@ -644,6 +647,8 @@ int nano_example_main(const struct nanoos_api *api) {
                 if (soft) hw = 0u;
                 S(q, "emu "); MS(q, e); S(q, " cpu "); MS(q, cpu); S(q, " gpu "); MS(q, gd); *q = 0;
                 q = dbg_line[1]; S(q, g[10] ? "fault" : gpu_state); S(q, ": mbx "); D(q, hw); S(q, "% sw "); D(q, g[40]); S(q, " fr "); MS(q, dt * 1000u / df);
+                /* auto: probes so far, and what the last one measured, ms of render per vblank: m = MBX, u = unai (x: stopped early as hopeless) */
+                if (g[43] == 1u && g[45] && q - dbg_line[1] < 36) { S(q, " p"); D(q, g[45]); S(q, " m"); MS(q, g[42]); S(q, " u"); MS(q, g[41]); if (g[73] & 1u) *q++ = 'x'; }
 #ifdef PS1GPU_CLIENT_ASYNC
                 if (hw) { S(q, (g[71] >> 31) ? " aq" : " ax"); D(q, ((g[71] & 0x7fffffffu) - (gp[71] & 0x7fffffffu)) / df); }   /* draws queued to the DMA FIFO feeder per frame; ax: queuing turned off */
 #endif
@@ -693,7 +698,7 @@ int nano_example_main(const struct nanoos_api *api) {
             { uint32_t g[PS1GPU_STATS], pf[6], f = frames; ps1gpu_stats(g); ps1_core_prof(pf);
               text("\nGPU on/alias "); word((uint32_t)ps1gpu_active()); word(g[21]); text("prims/draws/scenes/tiles/bg/kept/fill "); word(g[0]); word(g[1]); word(g[2]); word(g[18]); word(g[3]); word(g[47]); word(g[48]); text("lastcpu "); word(g[49]); word(g[50]); word(g[51]); word(g[52]); word(g[53]); text("queued/qfail "); word(g[54]); word(g[55]);
               text("cpu_cmds all/area/mask/other "); word(g[4]); word(g[15]); word(g[16]); word(g[17]); text("blocks "); word(g[5]);
-              text("faults/evict/hazard/full/err "); word(g[10]); word(g[11]); word(g[12]); word(g[19]); word(g[13]); word(g[22]); word(g[23]); word(g[24]); word(g[25]); text("retries "); word(g[38]); text("\nAUTO frames_mbx/switches/probes/cpu_us/mbx_us/home_mbx/clear_cpu "); word(g[39]); word(g[40]); word(g[45]); word(g[41]); word(g[42]); word(g[46]); word(g[44]); text("\nMBXT "); for (unsigned i_ = 26; i_ < 38; ++i_) word(g[i_]);
+              text("faults/evict/hazard/full/err "); word(g[10]); word(g[11]); word(g[12]); word(g[19]); word(g[13]); word(g[22]); word(g[23]); word(g[24]); word(g[25]); text("retries "); word(g[38]); text("\nAUTO frames_mbx/switches/probes/cpu_us/mbx_us/home_mbx/clear_cpu/lost/last "); word(g[39]); word(g[40]); word(g[45]); word(g[41]); word(g[42]); word(g[46]); word(g[44]); word(g[72]); word(g[73]); text("\nMBXT "); for (unsigned i_ = 26; i_ < 38; ++i_) word(g[i_]);
               /* per-frame split, us: emu frame (all), of it: draw cmds (record + CPU draws), GPU submit, GPU wait, readback, bg upload, tex convert; then present */
               text("\nSPLIT us/frame emu "); word(emu_sum / f); text("cmds "); word(g[20] / f); text("submit "); word(g[14] / f); text("wait "); word(g[6] / f);
               text("readback "); word(g[7] / f); text("bg "); word(g[8] / f); text("convert "); word(g[9] / f); text("present "); word(blit_sum / f);
@@ -768,7 +773,8 @@ int nano_example_main(const struct nanoos_api *api) {
             uint32_t gfx = (g[20] + g[14] + g[6] + g[7] + g[8] + g[9]) / f, e = emu_sum / f;
             /* renderer: mode, share of frames on the MBX, auto switches, last probe unai/MBX ms, faults, retries */
             q = sl[10]; S(q, "gpu "); S(q, g[10] ? "->cpu" : gpu_state); S(q, " "); D(q, (uint32_t)((uint64_t)g[39] * 100u / f)); S(q, "% sw "); D(q, g[40]);
-            S(q, " c/g "); MS(q, g[41]); S(q, "/"); MS(q, g[42]); S(q, " f "); D(q, g[10]); S(q, " r "); D(q, g[38]); *q = 0;
+            S(q, " c/g "); MS(q, g[41]); S(q, "/"); MS(q, g[42]); S(q, " f "); D(q, g[10]); S(q, " r "); D(q, g[38]);
+            S(q, " p "); D(q, g[45]); *q++ = '/'; D(q, g[72]); *q = 0;   /* probes / of them stopped early */
             q = sl[11]; S(q, "ms cpu "); MS(q, e > gfx ? e - gfx : 0u); S(q, " cmd "); MS(q, g[20] / f); S(q, " sub "); MS(q, g[14] / f);
             S(q, " wait "); MS(q, (g[6] + g[7]) / f); S(q, " up "); MS(q, (g[8] + g[9]) / f); S(q, " pres "); MS(q, blit_sum / f); *q = 0;
         }
