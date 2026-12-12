@@ -550,9 +550,15 @@ int nano_example_main(const struct nanoos_api *api) {
 #ifdef NANO_EMU_FILES_ADDR
         {   /* NanoEmu has no touch: press Start, then A, now and then to get past the menus */
             unsigned v = n64_frames % 150u;
+#ifdef N64_EMU_NO_INPUT   /* attract-mode runs: press nothing */
+            v = 200u; if (0)
+#endif
 #ifdef N64_EMU_AUTO_END   /* after this frame: hold A only (MK64: drive instead of pausing) */
             if (n64_frames > N64_EMU_AUTO_END) keys |= K_A; else
 #elif defined N64_EMU_PRESS_END   /* profiling runs: from this VI on, hold A (accelerate) and stop pausing */
+#ifdef N64_EMU_PULSE_FROM   /* ...and from this VI on, tap A instead (past the results screens) */
+            if (n64_frames > N64_EMU_PULSE_FROM) { if (n64_frames % 40u < 20u) keys |= K_A; } else
+#endif
             if (n64_frames > N64_EMU_PRESS_END) keys |= K_A; else
 #endif
             {
