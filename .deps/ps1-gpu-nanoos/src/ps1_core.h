@@ -17,6 +17,9 @@ int ps1_core_load_state(const char *path);          /* retro_unserialize a whole
 const uint16_t *ps1_core_pixels(void);              /* 320x240 RGB565, pitch 320 */
 unsigned ps1_core_period(void);                     /* us per frame */
 unsigned ps1_core_audio(int16_t *out, unsigned max); /* drain stereo pairs at 44100 Hz */
+/* device log: text on where the PS1 is (CD id, hacks, dynarec counters, CPU, CD, DMA, GPU, last core
+   log lines); returns the length (at most cap - 1, NUL-terminated) */
+unsigned ps1_core_diag(char *out, unsigned cap);
 void ps1_core_stats(uint32_t out[8]); /* video frames, has picture, disc windows, disc us, disc errors, audio drops, card changes, heap peak */
 /* host */
 void *ps1_host_open(const char *path);

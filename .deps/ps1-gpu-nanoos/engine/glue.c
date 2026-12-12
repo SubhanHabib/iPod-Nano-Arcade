@@ -208,9 +208,14 @@ ssize_t _write(int fd, const void *p, size_t n) { (void)p; if (fd == 1 || fd == 
 /* ---------- libretro frontend ---------- */
 #include <stdarg.h>
 #include <stdio.h>
+/* the last core log lines, for the device log (ps1_core_diag) */
+#define LOG_KEEP 10
+static char log_keep[LOG_KEEP][96];
+static unsigned log_kn;
 static void logger(enum retro_log_level level, const char *format, ...) {
     char line[120]; va_list ap; va_start(ap, format); vsnprintf(line, sizeof line, format, ap); va_end(ap);
     (void)level; size_t n = strlen(line); while (n && line[n - 1] == '\n') line[--n] = 0;
+    { char *k = log_keep[log_kn++ % LOG_KEEP]; size_t m = n < sizeof log_keep[0] - 1 ? n : sizeof log_keep[0] - 1; memcpy(k, line, m); k[m] = 0; }
     ps1_host_mark(line);
 }
 /* bare-metal abort would spin silently: say so in the report first */
@@ -223,6 +228,7 @@ static retro_audio_buffer_status_callback_t buff_status;
 /* host lateness drives the core's auto frameskip (reported as an empty / full audio buffer) */
 void ps1_core_behind(int behind) { if (buff_status) buff_status(true, behind ? 0u : 100u, behind != 0); }
 static bool use_interp;   /* <disc>/interp exists: this disc runs on the interpreter */
+static bool smc_file;     /* <disc>/smc exists (or NANO_SMC_STRICT_ALL): strict SMC checks */
 static bool environment(unsigned cmd, void *value) {
     switch (cmd) {
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: ((struct retro_log_callback *)value)->log = logger; return true;
@@ -314,8 +320,14 @@ long __real_GPUdmaChain(uint32_t *, uint32_t, uint32_t *, int32_t *);
 long __wrap_GPUdmaChain(uint32_t *r, uint32_t a, uint32_t *p, int32_t *q) { PROF_BEGIN; long v = __real_GPUdmaChain(r, a, p, q); PROF_END(1); return v; }
 void __real_SPUasync(unsigned, unsigned);
 void __wrap_SPUasync(unsigned c, unsigned f) { PROF_BEGIN; __real_SPUasync(c, f); PROF_END(2); }
+/* DMA starts per channel, for the device log (MDEC in/out, GPU, CD, SPU, OT clear) */
+static uint32_t dma_n[7];
 void __real_psxDma3(uint32_t, uint32_t, uint32_t);
-void __wrap_psxDma3(uint32_t a, uint32_t b, uint32_t c) { PROF_BEGIN; __real_psxDma3(a, b, c); PROF_END(3); }
+void __wrap_psxDma3(uint32_t a, uint32_t b, uint32_t c) { ++dma_n[3]; PROF_BEGIN; __real_psxDma3(a, b, c); PROF_END(3); }
+#define DMA_WRAP(ch) void __real_psxDma##ch(uint32_t, uint32_t, uint32_t); \
+    void __wrap_psxDma##ch(uint32_t a, uint32_t b, uint32_t c) { ++dma_n[ch]; __real_psxDma##ch(a, b, c); }
+DMA_WRAP(0) DMA_WRAP(1) DMA_WRAP(2) DMA_WRAP(4) DMA_WRAP(6)
+#undef DMA_WRAP
 void __real_GPUwriteDataMem(uint32_t *, int);
 void __wrap_GPUwriteDataMem(uint32_t *m, int n) { PROF_BEGIN; __real_GPUwriteDataMem(m, n); PROF_END(4); }
 #define AUDIO_RING 8192u
@@ -373,6 +385,19 @@ const char *ps1_core_start(const char *disc_dir) {
     else memcpy(path, dir, n), memcpy(path + n, "/interp", 8);
     void *f = ps1_host_open(path);
     if (f) { ps1_host_close(f); use_interp = true; ps1_host_mark("core: interpreter (interp file)"); }
+    /* "<name>.smc" / "<folder>/smc" beside the disc: strict self-modifying-code checks in the
+       dynarec for this game, as Gran Turismo gets from the game list (database.c) */
+    if (cue) memcpy(path + n - 4, ".smc", 5);
+    else memcpy(path + n, "/smc", 5);
+    f = ps1_host_open(path);
+    if (f) { ps1_host_close(f); smc_file = true; ps1_host_mark("core: strict SMC checks (smc file)"); }
+#ifdef NANO_DRC
+    { extern int ndrc_smc_strict_force;
+#ifdef NANO_SMC_STRICT_ALL   /* A/B build: strict SMC checks for every game */
+      smc_file = true;
+#endif
+      ndrc_smc_strict_force = smc_file; }
+#endif
     if (cue) {
         f = ps1_host_open(dir);
         if (!f) return "cue file missing";
@@ -411,6 +436,7 @@ static const char *load_game(const char *image) {
     period = retro_get_region() == RETRO_REGION_PAL ? 20000 : 16683;
     return NULL;
 }
+static uint32_t pc_ring[16], pc_rn;
 void ps1_core_frame(unsigned pad) {
     static unsigned n; keys = pad;
     char m[48];
@@ -419,6 +445,10 @@ void ps1_core_frame(unsigned pad) {
     if (n == 1) { extern void ps1_core_bios_trace_install(void); ps1_core_bios_trace_install(); }
 #endif
     retro_run();
+    {   /* device log: the PS1 pc at the end of each frame, last 16 distinct */
+        extern uint32_t psxRegs[]; uint32_t pc = psxRegs[130];
+        if (pc_ring[(pc_rn - 1u) & 15u] != pc) pc_ring[pc_rn++ & 15u] = pc;
+    }
 #ifdef PS1_CPU_REPORT
     { extern void ps1_core_cpu_sample(void); ps1_core_cpu_sample(); }
 #endif
@@ -461,6 +491,28 @@ int ps1_core_load_state(const char *path) {
     SaveFuncs = saved;
     ps1_host_close(f);
     return ok && !st_in.bad ? 0 : st_in.bad ? -3 : -4;
+}
+int nano_core_diag(char *out, int cap);   /* nano-pcsx-drc libpcsxcore/cdrom.c (DRC lib only) */
+unsigned ps1_core_diag(char *out, unsigned cap) {
+    unsigned n = 0;
+#define P(...) do { if (n < cap) { int r_ = snprintf(out + n, cap - n, __VA_ARGS__); if (r_ > 0) n += (unsigned)r_; } if (n >= cap) n = cap - 1; } while (0)
+    if (!cap) return 0;
+    out[0] = 0;
+    P("video %u picture %d disc win %u err %u interp %d smcfile %d\n", (unsigned)video_frames, (int)has_picture, (unsigned)disc_windows, (unsigned)disc_errors, (int)use_interp, (int)smc_file);
+    P("dma starts"); for (unsigned i = 0; i < 7; ++i) P(" %u:%u", i, (unsigned)dma_n[i]);
+#ifdef NANO_DRC
+    { extern uint32_t ps1_icache_flushes, ps1_drc_flushes; P(" icflush %u drcflush %u", (unsigned)ps1_icache_flushes, (unsigned)ps1_drc_flushes); }
+#endif
+    P("\npcs"); for (unsigned i = 0; i < 16; ++i) P(" %08x", (unsigned)pc_ring[(pc_rn + i) & 15u]);
+    P("\n");
+#ifdef NANO_DRC
+    if (n + 1 < cap) { int r = nano_core_diag(out + n, (int)(cap - n)); if (r > 0) n += (unsigned)r; if (n >= cap) n = cap - 1; }
+#endif
+    P("log:\n");
+    for (unsigned i = 0; i < LOG_KEEP; ++i) { const char *l = log_keep[(log_kn + i) % LOG_KEEP]; if (l[0]) P(" %s\n", l); }
+#undef P
+    out[n] = 0;
+    return n;
 }
 const uint16_t *ps1_core_pixels(void) { return picture; }
 unsigned ps1_core_period(void) { return period; }

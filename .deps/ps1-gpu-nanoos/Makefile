@@ -26,7 +26,7 @@ CLIB := $(abspath ../nano-newlib/usr/lib/arm-none-eabi/newlib/thumb/nofp)
 APP_LIBS   := build/engine/ps1glue.a
 APP_LDLIBS := -Wl,--start-group build/engine/ps1glue.a $(PCSX)/nano-pcsx.a $(CLIB)/libm.a $(CLIB)/libc_nano.a -Wl,--end-group \
   -Wl,--defsym=_printf_float=0,--defsym=_scanf_float=0,--defsym=__call_exitprocs=0,--defsym=__exidx_start=0,--defsym=__exidx_end=0 \
-  -Wl,--wrap=renderer_do_cmd_list,--wrap=GPUdmaChain,--wrap=SPUasync,--wrap=psxDma3,--wrap=GPUwriteDataMem,--wrap=renderer_flush_queues,--wrap=renderer_update_caches,--wrap=renderer_sync_ecmds
+  -Wl,--wrap=renderer_do_cmd_list,--wrap=GPUdmaChain,--wrap=SPUasync,--wrap=psxDma3,--wrap=psxDma0,--wrap=psxDma1,--wrap=psxDma2,--wrap=psxDma4,--wrap=psxDma6,--wrap=GPUwriteDataMem,--wrap=renderer_flush_queues,--wrap=renderer_update_caches,--wrap=renderer_sync_ecmds
 
 ifeq ($(DRC),1)
 APP_LDLIBS += -Wl,--defsym=_end=__bss_end
