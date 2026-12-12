@@ -91,6 +91,28 @@ static int recover(void){
  fault=0;qi=0;last_presented=0;held=0;return 0;
 }
 uint32_t gl2_egl_recoveries(void){return b.recoveries;}
+#if GL2_EGL_END_ASYNC
+/* End the open window frame without waiting for its render (see gl2_egl.h). The target stays
+ * qbuf(qi): nothing is presented and the next frame waits for it (gl2_nano_begin_target BUSY). */
+int gl2_egl_end_async(void){
+#if GL2_EGL_END_ASYNC==2
+ /* emulator test of the caller's deferred read-back: a window surface that is not queued ends
+  * the frame here synchronously (still read back later) */
+ if(opened&&b.frame_open&&!queued&&window_surface&&!c.fbo_active&&!b.fault){int rc=gl2_nano_end(&b);if(rc){fault=1;b.fault=1;gl2_egl_last_rc=rc;gl2_egl_last_site=4;return -1;}return 0;}
+#endif
+ if(!opened||!b.frame_open||!queued||!window_surface||c.fbo_active||b.fault)return 1;
+ uint32_t *ret=0;int rc=gl2_nano_end_queued(&b,&ret);
+ if(rc==GL2_NANO_UNSUPPORTED||rc==GL2_NANO_TARGET)return 1;   /* frame still open */
+ if(rc){fault=1;b.fault=1;gl2_egl_last_rc=rc;gl2_egl_last_site=4;return -1;}
+ return 0;
+}
+int gl2_egl_collect(void){
+ if(!opened||!b.pending_valid)return 0;
+ int rc=gl2_nano_finish(&b,0);
+ if(rc){fault=1;b.fault=1;gl2_egl_last_rc=rc;gl2_egl_last_site=5;}
+ return rc;
+}
+#endif
 static void ensure_frame(void){
  if(b.fault&&recover())return;
  if(b.frame_open){if(queued&&window_surface)service_display();return;}

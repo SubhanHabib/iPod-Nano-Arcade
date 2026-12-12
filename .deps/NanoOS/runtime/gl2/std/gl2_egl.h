@@ -15,4 +15,12 @@ int gl2_egl_set_orientation(uint32_t mode);
 /* Number of GPU/display faults the runtime recovered from (gl2_nano_recover). */
 uint32_t gl2_egl_recoveries(void);
 uint32_t gl2_egl_orientation(void);
+#if GL2_EGL_END_ASYNC
+/* Queued window surface only: end the open frame and start its render without waiting.
+ * 0 = started (call gl2_egl_collect before any other GL call); 1 = not possible, the frame is
+ * still open (end it as before); -1 = fault (recovered at the next frame). */
+int gl2_egl_end_async(void);
+/* Wait for the render gl2_egl_end_async started; the frame then reads back as usual. 0 = done. */
+int gl2_egl_collect(void);
+#endif
 #endif
