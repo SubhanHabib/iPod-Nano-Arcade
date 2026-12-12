@@ -16,6 +16,9 @@ endif
 ifneq ($(PS1_FUSED),)
 APP_CPPFLAGS += -DPS1GPU_FUSED=$(PS1_FUSED)
 endif
+ifdef PS1_FORCE_UNAI   # A/B: make PS1_FORCE_UNAI=1 draws with unai only (as renderer.txt = cpu)
+APP_CPPFLAGS += -DPS1_FORCE_UNAI=1
+endif
 # unai GPU (ARM-tuned); ../nano-pcsx is the peops build
 ifeq ($(DRC),1)
 PCSX ?= $(abspath ../nano-pcsx-drc)

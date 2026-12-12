@@ -372,6 +372,52 @@ static int pick(void) {
 
 static void loading(const char *name) { ui_message("PlayStation", name, "Loading disc..."); }
 
+/* ---------- device log: /Data/PS1/debug.log (only with Debug info on) ----------
+   The core cannot create files, so this needs a prepared 32 KiB file there (zero-filled, made
+   on the Mac in Disk Mode). It is written (the save envelope: read it with `strings`) when the
+   game has made no new picture for 2 s, or only black ones for 5 s: at the start of each such
+   stall and 10, 20, 30 s into it (60 writes a run at most), and once on Home. It holds the
+   start-up lines, the onset of the latest stall and its latest state, each from ps1_core_diag. */
+#define DLOG_PATH "/Data/PS1/debug.log"
+#ifdef PS1_DLOG_ALWAYS   /* emulator tests: log without the Debug setting */
+#define DLOG_ON 1
+#else
+#define DLOG_ON gk.debug
+#endif
+#define DLOG_BLOCK 3600u
+static char dlog_head[640], dlog_first[DLOG_BLOCK], dlog_last[DLOG_BLOCK], dlog_out[640 + 2u * DLOG_BLOCK + 64u];
+static int dlog_state;   /* 0 not opened, 1 open, -1 missing or failed */
+static unsigned dlog_writes, dlog_seq;
+static void dlog_cat(char *d, unsigned cap, const char *s) { unsigned n = (unsigned)strlen(d); while (*s && n + 1 < cap) d[n++] = *s++; d[n] = 0; }
+static void dlog_num(char *d, unsigned cap, uint32_t v) { char t[12]; int k = 0; do t[k++] = (char)('0' + v % 10u); while (v /= 10u); char o[12]; int j = 0; while (k) o[j++] = t[--k]; o[j] = 0; dlog_cat(d, cap, o); }
+/* why: "stall" or "exit"; secs: play time; quiet: ms since the last new picture */
+static void dlog_block(char *b, const char *why, uint32_t secs, uint32_t quiet, int black) {
+    b[0] = 0;
+    dlog_cat(b, DLOG_BLOCK, "== "); dlog_cat(b, DLOG_BLOCK, why); dlog_cat(b, DLOG_BLOCK, " at "); dlog_num(b, DLOG_BLOCK, secs);
+    dlog_cat(b, DLOG_BLOCK, " s, no new picture for "); dlog_num(b, DLOG_BLOCK, quiet); dlog_cat(b, DLOG_BLOCK, black ? " ms, picture black\n" : " ms\n");
+    unsigned n = (unsigned)strlen(b);
+    ps1_core_diag(b + n, DLOG_BLOCK - n);
+    uint32_t g[PS1GPU_STATS]; ps1gpu_stats(g);
+    dlog_cat(b, DLOG_BLOCK, "renderer "); dlog_cat(b, DLOG_BLOCK, g[10] ? "fault->cpu" : gpu_state);
+    dlog_cat(b, DLOG_BLOCK, " mbx frames "); dlog_num(b, DLOG_BLOCK, g[39]); dlog_cat(b, DLOG_BLOCK, " unai frames "); dlog_num(b, DLOG_BLOCK, g[66]);
+    dlog_cat(b, DLOG_BLOCK, " faults "); dlog_num(b, DLOG_BLOCK, g[10]); dlog_cat(b, DLOG_BLOCK, " retries "); dlog_num(b, DLOG_BLOCK, g[38]); dlog_cat(b, DLOG_BLOCK, "\n");
+}
+static void dlog_write(void) {
+    if (dlog_state < 0 || dlog_writes >= 60u) return;
+    if (!dlog_state) dlog_state = nano_fs_save_open(DLOG_PATH, 0x50533144u /* PS1D */, 1u) >= 0 ? 1 : -1;
+    if (dlog_state < 0) { text("\nDLOG missing " DLOG_PATH); publish(); return; }
+    dlog_out[0] = 0;
+    dlog_cat(dlog_out, sizeof dlog_out, "PS1LOG seq "); dlog_num(dlog_out, sizeof dlog_out, ++dlog_seq); dlog_cat(dlog_out, sizeof dlog_out, "\n");
+    dlog_cat(dlog_out, sizeof dlog_out, dlog_head); dlog_cat(dlog_out, sizeof dlog_out, dlog_first);
+    if (dlog_last[0]) dlog_cat(dlog_out, sizeof dlog_out, dlog_last);
+    dlog_cat(dlog_out, sizeof dlog_out, "END\n");
+    uint32_t t = A->usec();
+    int rc = nano_fs_save_store(dlog_out, (uint32_t)strlen(dlog_out));
+    ++dlog_writes;
+    text("\nDLOG store rc/us "); word((uint32_t)rc); word(A->usec() - t); publish();
+    if (rc) dlog_state = -1;   /* a failed store needs a fresh mount: stop */
+}
+
 /* ---------- main ---------- */
 int nano_example_main(const struct nanoos_api *api) {
     rpt_mirror_forget_heap();
@@ -442,10 +488,15 @@ int nano_example_main(const struct nanoos_api *api) {
         int mode = !memcmp(want, "cpu", 3) ? -1 : !memcmp(want, "gpu", 3) ? PS1GPU_GPU : PS1GPU_AUTO;
         void *off = ps1_host_open("/Data/PS1/gpu_off");
         if (off) { ps1_host_close(off); mode = -1; }
+#ifdef PS1_FORCE_UNAI   /* A/B build: unai only, the MBX is never opened */
+        mode = -1;
+#endif
         int gr = mode < 0 ? 1 : ps1gpu_start(A, mode);
         gpu_state = mode < 0 ? (off ? "off" : "cpu") : gr ? "failed" : mode == PS1GPU_GPU ? "gpu" : "auto";
         text("\nGPU "); text(gpu_state); word((uint32_t)gr); publish();
     }
+    dlog_cat(dlog_head, sizeof dlog_head, "build " __DATE__ " " __TIME__ "\ndisc "); dlog_cat(dlog_head, sizeof dlog_head, discs[slot]);
+    dlog_cat(dlog_head, sizeof dlog_head, ps1_core_period() == 20000u ? " PAL gpu " : " NTSC gpu "); dlog_cat(dlog_head, sizeof dlog_head, gpu_state); dlog_cat(dlog_head, sizeof dlog_head, "\n");
     ps1_core_set_prof(gk.debug);
 #ifdef PS1_PROF_REPORT
     ps1_core_set_prof(1);   /* measurement builds only */
@@ -460,6 +511,7 @@ int nano_example_main(const struct nanoos_api *api) {
     static uint32_t r_t[16], r_b[16], r_f[16], r_i[16], r_e[16], r_p[16][6];
     static char dbg_line[4][64];   /* lines stay under ~44 chars; room to spare */ static bool dbg_fresh = 1;
     uint32_t paced_at = 0, ema_work = 0, unpaced = 0, io_sum = 0, snd_sum = 0, pin_sum = 0;
+    uint32_t dl_video = 0, dl_seen = next, dl_black = 0, dl_wrote = 0; int dl_stalled = 0, dl_reported = 0;   /* device log */
     ui_meter_t meter = {0};
     for (;;) {
         uint32_t io0 = A->usec();
@@ -486,7 +538,7 @@ int nano_example_main(const struct nanoos_api *api) {
             if (gk_menu() == GK_EXIT) break;
             uint32_t away = A->usec() - p0;
             started += away; r_last = A->usec(); next = A->usec();   /* the pause is not play time */
-            meter = (ui_meter_t){0}; redraw = 3;
+            meter = (ui_meter_t){0}; redraw = 3; dl_seen = A->usec(); dl_black = 0;
             continue;
         }
 
@@ -555,6 +607,27 @@ int nano_example_main(const struct nanoos_api *api) {
         else { ++late; if (slack < -(int32_t)(4 * period)) next = now0; }
         paced_at = A->usec();
         ps1_core_behind(slack < 0);
+        if (DLOG_ON) {   /* device log: no new picture for 2 s, or only black ones for 5 s */
+            uint32_t now = A->usec();
+            if (v[0] != dl_video) { dl_video = v[0]; dl_seen = now;
+                const uint16_t *px = ps1_core_pixels(); int lit = 0;
+                for (unsigned i = 0; i < 320u * 240u; i += 61u) if (px[i]) { lit = 1; break; }
+                if (lit || !dl_black) dl_black = lit ? 0u : now; }
+            uint32_t quiet = now - dl_seen;
+            int black = dl_black && now - dl_black > 5000000u;
+            if (frames > 120u && (quiet > 2000000u || black)) {
+                if (!dl_stalled || (dl_stalled < 4 && now - dl_wrote > 10000000u)) {
+                    /* a new stall: its first moment goes to "onset", 10 / 20 / 30 s later to "latest" */
+                    if (!dl_stalled) dlog_last[0] = 0;
+                    dlog_block(dl_stalled ? dlog_last : dlog_first, "stall", (now - started) / 1000000u, quiet / 1000u, black);
+                    /* a stall still there 10 s on goes to the report too (once: it is 8 KB) */
+                    if (dl_stalled == 1 && !dl_reported) { dl_reported = 1; unsigned keep = used; text("\nSTALL onset\n"); text(dlog_first); text("STALL +10s\n"); text(dlog_last); publish(); if (used >= sizeof report - 2) used = keep; }
+                    dlog_write();
+                    dl_wrote = A->usec(); ++dl_stalled;
+                    next = A->usec();   /* the write is not play time */
+                }
+            } else dl_stalled = 0;
+        } else { dl_seen = A->usec(); dl_black = 0; dl_stalled = 0; }
         if (gk.debug) { uint32_t now = A->usec();
           if (now - r_last >= 1000000u) { unsigned k = rn & 15u, k1 = (rn - 1u) & 15u; r_last = now; r_t[k] = now; r_b[k] = blits; r_f[k] = frames; r_i[k] = idle_sum; r_e[k] = emu_sum; ps1_core_prof(r_p[k]);
             {   /* in-game Debug lines, from the last second: ms/frame emu, CPU, GPU draw, sound; renderer, MBX share, switches, dynarec flushes/s, idle */
@@ -645,6 +718,11 @@ int nano_example_main(const struct nanoos_api *api) {
         }
     }
     uint32_t secs = (A->usec() - started) / 1000000u;
+    if (DLOG_ON && dlog_state >= 0) {   /* device log: where the game was at Home */
+        uint32_t now = A->usec();
+        dlog_block(dlog_first[0] ? dlog_last : dlog_first, "exit", secs, (now - dl_seen) / 1000u, dl_black && now - dl_black > 5000000u);
+        dlog_write();
+    }
     nano_app_audio_stop();
     ps1gpu_stop();
     if (gk.debug) {   /* speed page on exit, so a photo carries the numbers (RAM reports do not survive disk mode) */
