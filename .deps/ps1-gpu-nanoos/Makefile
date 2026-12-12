@@ -4,6 +4,18 @@ APP_USE_LIBC := 1
 APP_CFLAGS := -O2 -Wno-unused-parameter
 APP_CPPFLAGS += -I$(abspath ../nano-gamekit)   # game kit: controls, portrait, pause menu
 APP_SRCS   := src/ps1_main.c src/nano_ui.c src/ps1_gpu.c
+# CLIENT_ASYNC: ring words for queuing the MBX tiles' triangle vertex words to the kernel's FIQ/DMA
+# FIFO feeder instead of storing them with the CPU (GL2_CLIENT_ASYNC in the GL runtime, this app only;
+# a tile that faults is redrawn once with it off, and it stays off). 0 = CPU FIFO stores (as before).
+PS1_CLIENT_ASYNC ?= 0
+ifneq ($(PS1_CLIENT_ASYNC),0)
+APP_CPPFLAGS += -DGL2_CLIENT_ASYNC=$(PS1_CLIENT_ASYNC)u -DPS1GPU_CLIENT_ASYNC=1
+endif
+# FUSED: MBX triangles go to the GL runtime as short index lists, so it converts them on its fused
+# short->native path (CLIENT_ASYNC needs that path). Empty = on with CLIENT_ASYNC; 0/1 forces it.
+ifneq ($(PS1_FUSED),)
+APP_CPPFLAGS += -DPS1GPU_FUSED=$(PS1_FUSED)
+endif
 # unai GPU (ARM-tuned); ../nano-pcsx is the peops build
 ifeq ($(DRC),1)
 PCSX ?= $(abspath ../nano-pcsx-drc)

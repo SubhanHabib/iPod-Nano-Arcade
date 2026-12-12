@@ -458,7 +458,7 @@ int nano_example_main(const struct nanoos_api *api) {
     /* one snapshot a second for the last 16 s, so the speed page can show the race alone */
     uint32_t idle_sum = 0, r_last = started, rn = 0;
     static uint32_t r_t[16], r_b[16], r_f[16], r_i[16], r_e[16], r_p[16][6];
-    static char dbg_line[3][64];   /* lines stay under ~44 chars; room to spare */ static bool dbg_fresh = 1;
+    static char dbg_line[4][64];   /* lines stay under ~44 chars; room to spare */ static bool dbg_fresh = 1;
     uint32_t paced_at = 0, ema_work = 0, unpaced = 0, io_sum = 0, snd_sum = 0, pin_sum = 0;
     ui_meter_t meter = {0};
     for (;;) {
@@ -527,7 +527,7 @@ int nano_example_main(const struct nanoos_api *api) {
             gk_hud_frames(fb, frames + 1, blits + 1, period == 20000u ? 5000u : 5994u);   /* game: vblanks run; screen: new pictures presented */
             if (gk.debug && dbg_line[0][0]) {   /* Debug info: three lines over the picture's top-left (Wide) or under it (Tall), as N64 */
                 int x0 = gk_portrait() ? 4 : OX + 2, y0 = gk_portrait() ? 184 : 2;
-                for (int i = 0; i < 3; ++i) gk_text(fb, &f_small, x0, y0 + 14 * i, dbg_line[i], 0xffff00u, 0);
+                for (int i = 0; i < 4; ++i) if (dbg_line[i][0]) gk_text(fb, &f_small, x0, y0 + 14 * i, dbg_line[i], 0xffff00u, 0);
             }
             uint32_t t3 = A->usec(); pad_sum += t3 - t2;
             present();
@@ -570,7 +570,11 @@ int nano_example_main(const struct nanoos_api *api) {
                 bool soft = gpu_state[0] == 'u' || gpu_state[0] == 'c' || gpu_state[0] == 'o' || g[10];
                 if (soft) hw = 0u;
                 S(q, "emu "); MS(q, e); S(q, " cpu "); MS(q, cpu); S(q, " gpu "); MS(q, gd); *q = 0;
-                q = dbg_line[1]; S(q, g[10] ? "fault" : gpu_state); S(q, ": mbx "); D(q, hw); S(q, "% sw "); D(q, g[40]); S(q, " fr "); MS(q, dt * 1000u / df); *q = 0;
+                q = dbg_line[1]; S(q, g[10] ? "fault" : gpu_state); S(q, ": mbx "); D(q, hw); S(q, "% sw "); D(q, g[40]); S(q, " fr "); MS(q, dt * 1000u / df);
+#ifdef PS1GPU_CLIENT_ASYNC
+                if (hw) { S(q, (g[71] >> 31) ? " aq" : " ax"); D(q, ((g[71] & 0x7fffffffu) - (gp[71] & 0x7fffffffu)) / df); }   /* draws queued to the DMA FIFO feeder per frame; ax: queuing turned off */
+#endif
+                *q = 0;
                 /* the rest of a frame: input+sound, screen copy+present (incl. waiting for the LCD), idle */
                 if (hw) {   /* MBX: where its time goes, ms per frame: VRAM->texture (bg), texture blocks, draw calls, MBX wait, write-back to VRAM, commands; tiles/scene */
                     q = dbg_line[2];
@@ -582,6 +586,20 @@ int nano_example_main(const struct nanoos_api *api) {
                 } else {
                 q = dbg_line[2]; S(q, "in "); MS(q, (pin_sum - pi0_) / df); *q++ = '+'; MS(q, (io_sum - io0_ - (pin_sum - pi0_)) / df); S(q, " snd "); MS(q, (snd_sum - sn0_) / df); S(q, " scr "); MS(q, (blit_sum + wait_sum - bl0_) / df);
                 S(q, " idle "); D(q, dt ? (idle_sum - r_i[k1]) / 10u / dt : 0u); S(q, "% fl "); D(q, ps1_drc_flushes - fl0); *q = 0;
+                }
+                {   /* render time per frame on each renderer this second (what auto compares), and the MBX's parts the line above leaves out:
+                       o = render time not in any part (should be ~0), fl = flushes from gpulib but tiles, cc = kept-background cache clean,
+                       op = scene opens, fi = CPU fills */
+#define GM(i) ((g[i] - gp[i]) / mf)
+                    uint32_t mf = g[39] - gp[39], uf = g[66] - gp[66];
+                    q = dbg_line[3]; *q = 0;
+                    if (mf || uf) {
+                        if (mf) { uint32_t R = GM(64), P = GM(20) + GM(67) + GM(14) + GM(6) + GM(7);
+                            S(q, "mbx"); MS(q, R); S(q, " o"); MS(q, R > P ? R - P : 0u); S(q, " fl"); MS(q, GM(67)); S(q, " cc"); MS(q, GM(68)); S(q, " op"); MS(q, GM(69)); S(q, " fi"); MS(q, GM(58)); }
+                        if (uf) { S(q, mf ? " u" : "unai"); MS(q, (g[65] - gp[65]) / uf); }
+                        *q = 0;
+                    }
+#undef GM
                 }
 #undef D
 #undef S
@@ -606,7 +624,11 @@ int nano_example_main(const struct nanoos_api *api) {
               /* per-frame split, us: emu frame (all), of it: draw cmds (record + CPU draws), GPU submit, GPU wait, readback, bg upload, tex convert; then present */
               text("\nSPLIT us/frame emu "); word(emu_sum / f); text("cmds "); word(g[20] / f); text("submit "); word(g[14] / f); text("wait "); word(g[6] / f);
               text("readback "); word(g[7] / f); text("bg "); word(g[8] / f); text("convert "); word(g[9] / f); text("present "); word(blit_sum / f);
-              text("\nPROF draw/dma/spu/cd/gpuw us "); word(pf[0]); word(pf[1]); word(pf[2]); word(pf[3]); word(pf[4]); }
+              text("\nPROF draw/dma/spu/cd/gpuw us "); word(pf[0]); word(pf[1]); word(pf[2]); word(pf[3]); word(pf[4]);
+              text("\nMBXF mbx_frames/us unai_frames/us flush/cc/open/fill us async-off/queued "); word(g[39]); word(g[64]); word(g[66]); word(g[65]); word(g[67]); word(g[68]); word(g[69]); word(g[58]); word(g[70]); word(g[71]); }
+#ifdef PS1GPU_AUTO_LOG
+            { extern uint32_t ps1gpu_autolog[48], ps1gpu_autolog_n; text("\nALOG n "); word(ps1gpu_autolog_n); for (unsigned i_ = 0; i_ < 48; ++i_) word(ps1gpu_autolog[i_]); }
+#endif
 #ifdef PS1_CPU_REPORT
             { extern void ps1_core_cpu(uint32_t out[16]); uint32_t c[16]; ps1_core_cpu(c); text("\nCPU pc/epc/ra/sp/v0/a0/sr/cause code "); for (unsigned i_ = 0; i_ < 16; ++i_) word(c[i_]);
               extern void ps1_core_cpu_snap(uint32_t out[16]); ps1_core_cpu_snap(c); text("\nRIFAULT pc/epc/ra/sp ring "); for (unsigned i_ = 0; i_ < 16; ++i_) word(c[i_]); 
@@ -626,7 +648,7 @@ int nano_example_main(const struct nanoos_api *api) {
     nano_app_audio_stop();
     ps1gpu_stop();
     if (gk.debug) {   /* speed page on exit, so a photo carries the numbers (RAM reports do not survive disk mode) */
-        static char sl[12][52]; const char *sv[12]; uint32_t pf[6]; ps1_core_prof(pf);
+        static char sl[15][52]; const char *sv[15]; uint32_t pf[6]; ps1_core_prof(pf);
         extern uint32_t ps1_drc_flushes;
         uint32_t f = frames ? frames : 1u, tot = (A->usec() - started) / 1000u;
         uint32_t fps10 = tot ? (uint32_t)((uint64_t)blits * 10000u / tot) : 0, emu10 = tot ? (uint32_t)((uint64_t)frames * 10000u / tot) : 0;
@@ -672,11 +694,20 @@ int nano_example_main(const struct nanoos_api *api) {
             q = sl[11]; S(q, "ms cpu "); MS(q, e > gfx ? e - gfx : 0u); S(q, " cmd "); MS(q, g[20] / f); S(q, " sub "); MS(q, g[14] / f);
             S(q, " wait "); MS(q, (g[6] + g[7]) / f); S(q, " up "); MS(q, (g[8] + g[9]) / f); S(q, " pres "); MS(q, blit_sum / f); *q = 0;
         }
+        {   /* per frame on each renderer (the lines above are per frame of the whole run): render time, its MBX parts, the rest (o) */
+            uint32_t g[PS1GPU_STATS]; ps1gpu_stats(g);
+            uint32_t mf = g[39] ? g[39] : 1u, uf = g[66] ? g[66] : 1u, R = g[64] / mf, P = (g[20] + g[67] + g[14] + g[6] + g[7]) / mf;
+            q = sl[12]; S(q, "per frame mbx "); MS(q, g[64] / mf); S(q, " unai "); MS(q, g[65] / uf); S(q, " o "); MS(q, R > P ? R - P : 0u); *q = 0;
+            q = sl[13]; S(q, " c "); MS(q, g[20] / mf); S(q, " s "); MS(q, g[14] / mf); S(q, " w "); MS(q, g[6] / mf); S(q, " b "); MS(q, g[7] / mf);
+            S(q, " up "); MS(q, (g[8] + g[9]) / mf); S(q, " fl "); MS(q, g[67] / mf); *q = 0;
+            q = sl[14]; S(q, " cc "); MS(q, g[68] / mf); S(q, " op "); MS(q, g[69] / mf); S(q, " fi "); MS(q, g[58] / mf);
+            S(q, " t/s "); D(q, g[2] ? g[18] * 10u / g[2] : 0u); S(q, " sc/f "); D(q, g[2] * 10u / mf); *q = 0;
+        }
 #undef D
 #undef S
 #undef MS
-        for (int i = 0; i < 12; ++i) sv[i] = sl[i];
-        ui_lines("PlayStation speed", sv, 12, 0x0a60ffu);
+        for (int i = 0; i < 15; ++i) sv[i] = sl[i];
+        ui_lines("PlayStation speed", sv, 15, 0x0a60ffu);
         nano_input_t in; uint32_t t0 = A->usec();
         do { nano_app_poll_input(&in); A->lcd_service(); } while (in.home_pressed && A->usec() - t0 < 5000000u);
         t0 = A->usec();
