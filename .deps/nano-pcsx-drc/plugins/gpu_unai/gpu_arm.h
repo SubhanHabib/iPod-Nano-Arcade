@@ -1,6 +1,8 @@
 #ifndef __GPU_UNAI_GPU_ARM_H__
 #define __GPU_UNAI_GPU_ARM_H__
 
+#include "gpu_unai_nano.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -68,6 +70,15 @@ void poly_4bp_lgd0m0st1_asm(void *d, const struct gpu_unai_inner_t *inn, int cou
 void poly_4bp_lgd1m0std_asm(void *d, const struct gpu_unai_inner_t *inn, int count, u32 dv);
 void poly_4bp_lgd1m0st1_asm(void *d, const struct gpu_unai_inner_t *inn, int count, u32 dv);
 void poly_8bp_l1d0m0std_asm(void *d, const struct gpu_unai_inner_t *inn, int count);
+#if NANO_UNAI_ASM_G8
+void poly_4bp_lgd0m0st0_asm(void *d, const struct gpu_unai_inner_t *inn, int count);
+void poly_4bp_lgd1m0st0_asm(void *d, const struct gpu_unai_inner_t *inn, int count, u32 dv);
+void poly_8bp_lgd0m0std_asm(void *d, const struct gpu_unai_inner_t *inn, int count);
+void poly_8bp_lgd1m0std_asm(void *d, const struct gpu_unai_inner_t *inn, int count, u32 dv);
+void poly_8bp_lgd0m0st0_asm(void *d, const struct gpu_unai_inner_t *inn, int count);
+void poly_8bp_lgd1m0st0_asm(void *d, const struct gpu_unai_inner_t *inn, int count, u32 dv);
+void poly_8bp_lgd0m0st1_asm(void *d, const struct gpu_unai_inner_t *inn, int count);
+#endif
 void poly_8bp_l1d0m0st0_asm(void *d, const struct gpu_unai_inner_t *inn, int count);
 void poly_8bp_l1d1m0std_asm(void *d, const struct gpu_unai_inner_t *inn, int count, u32 dv);
 void poly_8bp_l1d1m0st0_asm(void *d, const struct gpu_unai_inner_t *inn, int count, u32 dv);

@@ -839,6 +839,15 @@ static void PolySpanMaybeAsm(const gpu_unai_t &gpu_unai, le16_t *pDst, u32 count
 	case 0x2a1: poly_4bp_lgd1m0std_asm(pDst, &gpu_unai.inn, count, DV(y)); break;
 	case 0x2ab: poly_4bp_lgd1m0st1_asm(pDst, &gpu_unai.inn, count, DV(y)); break;
 	case 0x381: poly_utx_g1d1m1std_asm(pDst, &gpu_unai.inn, count, DV(y)); break;
+#if NANO_UNAI_ASM_G8
+	case 0x0a3: poly_4bp_lgd0m0st0_asm(pDst, &gpu_unai.inn, count); break;
+	case 0x2a3: poly_4bp_lgd1m0st0_asm(pDst, &gpu_unai.inn, count, DV(y)); break;
+	case 0x0c1: poly_8bp_lgd0m0std_asm(pDst, &gpu_unai.inn, count); break;
+	case 0x2c1: poly_8bp_lgd1m0std_asm(pDst, &gpu_unai.inn, count, DV(y)); break;
+	case 0x0c3: poly_8bp_lgd0m0st0_asm(pDst, &gpu_unai.inn, count); break;
+	case 0x2c3: poly_8bp_lgd1m0st0_asm(pDst, &gpu_unai.inn, count, DV(y)); break;
+	case 0x0cb: poly_8bp_lgd0m0st1_asm(pDst, &gpu_unai.inn, count); break;
+#endif
 #endif
 	default:   gpuPolySpanFn<CF>(gpu_unai, pDst, count, y);
 	}
@@ -870,6 +879,11 @@ typedef void (*PP)(const gpu_unai_t &gpu_unai, le16_t *pDst, u32 count, s32 y);
 #else
 #define TA6(cf) TI(cf)
 #endif
+#if defined(HAVE_ARMV6) && NANO_UNAI_ASM_G8
+#define TG8(cf) PolySpanMaybeAsm<(cf)>
+#else
+#define TG8(cf) TI(cf)
+#endif
 #define TIBLOCK(ub) \
 	TI((ub)|0x00), TI((ub)|0x01), TA6((ub)|0x02),TI((ub)|0x03), TI((ub)|0x04), TI((ub)|0x05), TI((ub)|0x06), TI((ub)|0x07), \
 	TN,            TN,            TA((ub)|0x0a), TI((ub)|0x0b), TN,            TN,            TI((ub)|0x0e), TI((ub)|0x0f), \
@@ -891,12 +905,12 @@ typedef void (*PP)(const gpu_unai_t &gpu_unai, le16_t *pDst, u32 count, s32 y);
 	TN,            TN,            TN,            TI((ub)|0x8b), TN,            TN,            TN,            TI((ub)|0x8f), \
 	TN,            TN,            TN,            TI((ub)|0x93), TN,            TN,            TN,            TI((ub)|0x97), \
 	TN,            TN,            TN,            TI((ub)|0x9b), TN,            TN,            TN,            TI((ub)|0x9f), \
-	TN,            TA6((ub)|0xa1),TN,            TI((ub)|0xa3), TN,            TI((ub)|0xa5), TN,            TI((ub)|0xa7), \
+	TN,            TA6((ub)|0xa1),TN,            TG8((ub)|0xa3), TN,            TI((ub)|0xa5), TN,            TI((ub)|0xa7), \
 	TN,            TN,            TN,            TA6((ub)|0xab),TN,            TN,            TN,            TI((ub)|0xaf), \
 	TN,            TN,            TN,            TI((ub)|0xb3), TN,            TN,            TN,            TI((ub)|0xb7), \
 	TN,            TN,            TN,            TI((ub)|0xbb), TN,            TN,            TN,            TI((ub)|0xbf), \
-	TN,            TI((ub)|0xc1), TN,            TI((ub)|0xc3), TN,            TI((ub)|0xc5), TN,            TI((ub)|0xc7), \
-	TN,            TN,            TN,            TI((ub)|0xcb), TN,            TN,            TN,            TI((ub)|0xcf), \
+	TN,            TG8((ub)|0xc1), TN,            TG8((ub)|0xc3), TN,            TI((ub)|0xc5), TN,            TI((ub)|0xc7), \
+	TN,            TN,            TN,            TG8((ub)|0xcb), TN,            TN,            TN,            TI((ub)|0xcf), \
 	TN,            TN,            TN,            TI((ub)|0xd3), TN,            TN,            TN,            TI((ub)|0xd7), \
 	TN,            TN,            TN,            TI((ub)|0xdb), TN,            TN,            TN,            TI((ub)|0xdf), \
 	TN,            TI((ub)|0xe1), TN,            TI((ub)|0xe3), TN,            TI((ub)|0xe5), TN,            TI((ub)|0xe7), \
@@ -913,5 +927,6 @@ const PP gpuPolySpanDrivers[1024] = {
 #undef TIBLOCK
 #undef TA
 #undef TA6
+#undef TG8
 
 #endif /* __GPU_UNAI_GPU_INNER_H__ */

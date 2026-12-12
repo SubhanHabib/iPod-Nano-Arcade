@@ -7,6 +7,7 @@
 
 #include "arm_features.h"
 #include "../gpulib/gpu_vram.h"   /* VRAM_PITCH_B: VRAM row stride in bytes */
+#include "gpu_unai_nano.h"        /* NANO_UNAI_ASM_G8 */
 
 .syntax unified
 .text
@@ -1077,8 +1078,9 @@ poly_4_8bpp_asm_m poly_8bp_l1d1m0st0_asm, 8, 2,  0
 @ r5: v            r12: scratch
 @ r6: g16|r16      lr : scratch
 @ stack: gr16_inc, b16_inc, mask_v00u, dither_val, u_inc, v_inc, sp_offset, lr
-@ semit: -1 off, 0-3 - modes
-.macro poly_4bpp_g_asm_m name is_dither semit
+@ semit: -1 off, 0-3 - modes (0 and 1 done here)
+@ bpp: 4 or 8 (8: NANO_UNAI_ASM_G8, gouraud-lit 8bpp CLUT; same steps, 4 texels per word)
+.macro poly_4bpp_g_asm_m name is_dither semit bpp=4
 FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count, u32 dv)
     .cfi_startproc
     mov     r12,sp
@@ -1113,7 +1115,11 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count, u32 dv)
 #endif
     and     r12,r4, r9, lsl #10
     add     lr, r1, lr, lsl #1
+.if \bpp == 8
+    mov     r12,r12,lsr #12       @ 4 texels per word
+.else
     mov     r12,r12,lsr #13
+.endif
     add     r4, r4, r10           @ u_next
     add     r5, r5, r11           @ v_next
     ldr     r7, [lr, r12, lsl #2]
@@ -1132,11 +1138,24 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count, u32 dv)
 #endif
     and     r12,r4, r9, lsl #10
     add     lr, r1, lr, lsl #1
+.if \bpp == 8
+    mov     r12,r12,lsr #12
+.else
     mov     r12,r12,lsr #13
+.endif
     add     r8, lr, r12, lsl #2
     @pld     [r8]                  @ doesn't help?
     @ process texels
     sub     r12,r4, r10           @ undo u_next
+.if \bpp == 8
+    lsr     r12,r12,#7
+    and     r12,r12,#0x18         @ byte in word * 8
+    mov     r12,r7, ror r12
+    add     r4, r4, r10           @ u_next_next
+    and     r12,r12,#0xff
+    add     r5, r5, r11           @ v_next_next
+    add     r12,r12,r12           @ CLUT byte offset
+.else
     lsr     r12,r12,#8
     and     r12,r12,#0x1c
     sub     r12,r12,#1
@@ -1144,6 +1163,7 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count, u32 dv)
     add     r4, r4, r10           @ u_next_next
     and     r12,r12,#0x1e
     add     r5, r5, r11           @ v_next_next
+.endif
     @ load the pixel
     ldrsh   r12,[r3, r12]
     ldmia   sp, {r9, lr}          @ gr16_inc, b16_inc
@@ -1190,9 +1210,9 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count, u32 dv)
     add     r8,  r8, r12, lsl #7
     add     lr,  lr, r11, lsl #7
 .endif
-.if \semit >= 0
+.if \semit >= 1
     ldrd    r10, r11, [sp, #0x10] @ restore u_inc, v_inc
-.elseif \is_dither
+.elseif \semit < 0 && \is_dither
     ldr     r10, [sp, #0x10]      @ restore u_inc
 .endif
     usat    r12, #5, r9, asr #7
@@ -1201,6 +1221,17 @@ FUNCTION(\name): @ (void *d, const gpu_unai_inner_t *inn, int count, u32 dv)
     orrmi   r12, #0x8000
     orr     r12, r12, r8, lsl #5
     orr     r12, r12, lr, lsl #10
+.if \semit == 0
+    @ as gpuBlendingARM<0, false> when the texel msb is set (N is still from it)
+    bicmi   r11, r11, #0x8000
+    bicmi   r12, r12, #0x8000
+    eormi   r10, r12, r11
+    andmi   r10, r10, #0x0420
+    submi   r11, r11, r10
+    uhadd16mi r12, r12, r11
+    orrmi   r12, r12, #0x8000
+    ldrd    r10, r11, [sp, #0x10] @ restore u_inc, v_inc
+.endif
     strh    r12, [r0]
     b       0b
 1: @ done
@@ -1218,6 +1249,15 @@ poly_4bpp_g_asm_m poly_4bp_lgd0m0std_asm, 0, -1
 poly_4bpp_g_asm_m poly_4bp_lgd0m0st1_asm, 0,  1
 poly_4bpp_g_asm_m poly_4bp_lgd1m0std_asm, 1, -1
 poly_4bpp_g_asm_m poly_4bp_lgd1m0st1_asm, 1,  1
+#if NANO_UNAI_ASM_G8
+poly_4bpp_g_asm_m poly_4bp_lgd0m0st0_asm, 0,  0
+poly_4bpp_g_asm_m poly_4bp_lgd1m0st0_asm, 1,  0
+poly_4bpp_g_asm_m poly_8bp_lgd0m0std_asm, 0, -1, 8
+poly_4bpp_g_asm_m poly_8bp_lgd1m0std_asm, 1, -1, 8
+poly_4bpp_g_asm_m poly_8bp_lgd0m0st0_asm, 0,  0, 8
+poly_4bpp_g_asm_m poly_8bp_lgd1m0st0_asm, 1,  0, 8
+poly_4bpp_g_asm_m poly_8bp_lgd0m0st1_asm, 0,  1, 8
+#endif
 
 #endif // HAVE_ARMV6
 
