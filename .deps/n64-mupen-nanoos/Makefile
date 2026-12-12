@@ -70,12 +70,12 @@ N64_COPY_PLD ?= 1
 N64_FRAMESKIP ?= 0
 # DIRECT_OUT: the frame copy-out also stores the landscape picture straight into the LCD back
 # buffer, so the app skips its own blit of that picture. 0 = the app blits it.
-N64_DIRECT_OUT ?= 0
+N64_DIRECT_OUT ?= 1
 # DEFER_COLLECT: the swap starts the GPU render and returns (queued window surface, device
 # kernel only); the picture is read back and copied at the next VI or display list, so the
 # render overlaps the game's CPU work (one frame later on screen). 0 = wait at the swap.
 # 2 = NanoEmu test of the deferred read-back (the frame is still ended at the swap).
-N64_DEFER_COLLECT ?= 0
+N64_DEFER_COLLECT ?= 1
 # PAD_RUNS: landscape touch controls (stick included) drawn from recorded runs, each
 # translucent run blending one straight stretch of the picture. 0 = shape maths per pixel.
 N64_PAD_RUNS ?= 1
