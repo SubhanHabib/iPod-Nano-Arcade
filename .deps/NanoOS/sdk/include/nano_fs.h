@@ -11,6 +11,8 @@ typedef struct nano_file nano_file_t;
 
 /* Mount the iPod NAND HFS+ volume (idempotent). Returns 0 on success or < 0 on error. */
 int nano_fs_mount(void);
+/* 1 when the volume mounted read-only (saves fail until a restart), else 0. */
+int nano_fs_read_only(void);
 void nano_fs_diag(uint32_t out[12]);
 void nano_fs_root(uint32_t out[4]);
 /* The last page records the mount read (4 x 4 words), for a failed mount's report. */

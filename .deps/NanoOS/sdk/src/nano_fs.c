@@ -218,6 +218,13 @@ void nano_fs_record(uint32_t out[16]) {
     const struct ns_game *g = g_ns_game;
     for (unsigned i = 0; i < 16; ++i) out[i] = g->mount.record[i];
 }
+/* 1 when the volume mounted read-only (a recovered or reused-block mount): saves fail. */
+int nano_fs_read_only(void) {
+#ifdef NANO_EMU_FILES_ADDR
+    if (nemu()) return 0;
+#endif
+    return g_mounted && g_ns_game->mount.map.read_only ? 1 : 0;
+}
 void nano_fs_diag(uint32_t out[12]) {
     const struct ns_game *g = g_ns_game;
     out[0] = (uint32_t)g->strict_mount_rc; out[1] = g->mount.stage; out[2] = g->mount.detail;

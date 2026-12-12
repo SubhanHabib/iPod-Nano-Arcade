@@ -198,13 +198,18 @@ static int replay(struct ns_mount *m){
  /* A block the firmware reused after the checkpoint (garbage collected after a big copy
   * from a Mac, before RetailOS wrote its next checkpoint) still has its checkpoint-time
   * state. Its newer pages replay like any other; the map is then read-only, so nothing
-  * writes on top of a state this code does not model. Checkpoint blocks still fail. */
+  * writes on top of a state this code does not model. A former checkpoint block (state 7)
+  * that now holds newer data pages is the same case: RetailOS rotated its checkpoint and
+  * garbage-collected the old one, and the device was restarted into NanoOS before the next
+  * checkpoint (seen on hardware as "mount rc -8", Arcade "No games" until a reboot). Its
+  * data records replay like any reused block; a checkpoint record in it, a torn page or a
+  * hole still fails in page_records/the hole check. Only the root block stays fatal. */
  unsigned reused=0;
  for(unsigned b=0;b<DATA_BLOCKS;++b){
   int newer=later(m->first_gen[b],m->first_key[b],cpgen,cpkey);
   if(m->states[b]!=4&&!newer&&!m->deferred[b])continue;
   if(m->states[b]!=4&&m->states[b]!=1){
-   if(!newer||m->deferred[b]||m->states[b]==7){m->detail=0x60000000u|((uint32_t)m->states[b]<<16)|((uint32_t)m->deferred[b]<<12)|b;return NS_INCOMPLETE;}
+   if(!newer||m->deferred[b]||(m->states[b]==7&&b==m->root)){m->detail=0x60000000u|((uint32_t)m->states[b]<<16)|((uint32_t)m->deferred[b]<<12)|b;return NS_INCOMPLETE;}
    if(!reused++)m->reused_block=b|((uint32_t)m->states[b]<<16);
   }
   int hole=0,have=0;

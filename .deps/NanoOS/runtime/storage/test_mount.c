@@ -55,9 +55,9 @@ static int inspect(void *opaque,uint32_t ce,uint32_t row,void *out,uint32_t *r){
    for(unsigned j=0;j<1024;++j)d[k*1024+j]=lba*1000+j;
   }return 0;
  }
- if((b==4&&bank==0&&(p==0||(s->hole&&p==2)))||(b==6&&s->newer_outside)||(b==5&&s->second_open&&bank==0&&p==0)){
+ if((b==4&&bank==0&&(p==0||(s->hole&&p==2)))||(b==6&&s->newer_outside&&bank==0&&p==0)||(b==5&&s->second_open&&bank==0&&p==0)){
   for(unsigned k=0;k<4;++k){unsigned lba=(b==5?10:3)+k;
-   r[k*4]=(s->conflict?200:200+k+(b==5?4:0))<<16|1;r[k*4+1]=9;r[k*4+2]=lba;r[k*4+3]=9;
+   r[k*4]=(s->conflict?200:200+k+(b==5?4:b==6?100:0))<<16|1;r[k*4+1]=9;r[k*4+2]=lba;r[k*4+3]=9;
    for(unsigned j=0;j<1024;++j)d[k*1024+j]=0xab000000u|lba*1000+j;
   }return 0;
  }
@@ -123,7 +123,13 @@ static void suite(void){
  struct source hole={.hole=1};assert(mount(&hole,1000000)==NS_FORMAT&&!m.map.ready);
  struct source conflict={.conflict=1};assert(mount(&conflict,1000000)==NS_CONFLICT&&!m.map.ready);
  struct source bad={.bad_read=1};assert(mount(&bad,1000000)==NS_IO&&!m.map.ready);
- struct source outside={.newer_outside=1};assert(mount(&outside,1000000)==NS_INCOMPLETE&&!m.map.ready);
+ /* A former checkpoint block (state 7, not the root) holding newer data: RetailOS
+  * rotated its checkpoint and the device restarted before the next one. It replays like
+  * any reused block, read-only, and its newer records win. */
+ struct source outside={.newer_outside=1};assert(!mount(&outside,1000000)&&m.map.ready&&m.map.read_only&&m.reused_block==(7u<<16|6u));
+ for(unsigned lba=3;lba<7;++lba){uint32_t v=0;assert(!ns_sftl_lookup(&m.map,lba,&v)&&(v>>ns_geo.vshift)==6);}
+ {struct ns_disk disk;uint32_t cache[4096],records[16],out[1024];assert(!ns_disk_init(&disk,&m.map,ns_mount_page_read,&m,cache,records));
+  assert(!ns_disk_read(&disk,3,out)&&out[0]==0xab000000u+3000u);}
  struct source reserved={.reserved_map=1};assert(mount(&reserved,1000000)==NS_FORMAT&&!m.map.ready);
  struct source boundary={.bad_boundary=1};assert(mount(&boundary,1000000)==NS_INCOMPLETE&&!m.map.ready);
  struct source sb={.bad_states=1};assert(mount(&sb,1000000)==NS_FORMAT&&!m.map.ready);
