@@ -124,8 +124,8 @@ static const char * const drc_smc_strict_db[] =
 	"SCUS94455", "SCUS94488", "SCES02380", "SCES12380",
 	"SCPS10116", "SCPS10117", "SCPS91326", "SCPS91327",
 };
-/* set by the host before the disc is checked: strict SMC checks for any game
- * (an A/B build, or a "smc" file beside the disc) */
+/* set by the host before the disc is checked: 1 = strict SMC checks for any game
+ * (an A/B build, or a "smc" file beside the disc), -1 = none (A/B build) */
 int ndrc_smc_strict_force;
 
 /* dynarec: compute every GTE result and flag (no gteregsunneeded/nogteflags
@@ -296,9 +296,9 @@ void Apply_Hacks_Cdrom(void)
 	ndrc_g.hacks_pergame = 0;
 	if (Config.hacks.f1 || Config.hacks.drc_no_thread)
 		ndrc_g.hacks_pergame |= NDHACK_THREAD_FORCE; // force without *_ON -> off
-	if (Config.hacks.drc_smc_strict || ndrc_smc_strict_force)
+	if (ndrc_smc_strict_force >= 0 && (Config.hacks.drc_smc_strict || ndrc_smc_strict_force))
 		ndrc_g.hacks_pergame |= NDHACK_SMC_STRICT;
-	if (ndrc_smc_strict_force)
+	if (ndrc_smc_strict_force > 0)
 		SysPrintf("using hack: drc_smc_strict (forced)\n");
 	if (ndrc_gte_exact_force)
 		Config.hacks.drc_gte_exact = ndrc_gte_exact_force > 0;

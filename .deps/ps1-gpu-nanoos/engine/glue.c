@@ -396,7 +396,11 @@ const char *ps1_core_start(const char *disc_dir) {
 #ifdef NANO_SMC_STRICT_ALL   /* A/B build: strict SMC checks for every game */
       smc_file = true;
 #endif
-      ndrc_smc_strict_force = smc_file; }
+      ndrc_smc_strict_force = smc_file;
+#ifdef NANO_SMC_STRICT_NONE  /* A/B build: no strict SMC checks, not even the game list */
+      ndrc_smc_strict_force = -1;
+#endif
+    }
     /* A/B builds: -DNANO_GTE_EXACT=1 exact GTE results for every game, -1 for none
        (default 0: the game list, Gran Turismo) */
 #ifndef NANO_GTE_EXACT
