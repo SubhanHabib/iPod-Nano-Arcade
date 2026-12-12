@@ -552,6 +552,8 @@ int nano_example_main(const struct nanoos_api *api) {
             unsigned v = n64_frames % 150u;
 #ifdef N64_EMU_AUTO_END   /* after this frame: hold A only (MK64: drive instead of pausing) */
             if (n64_frames > N64_EMU_AUTO_END) keys |= K_A; else
+#elif defined N64_EMU_PRESS_END   /* profiling runs: from this VI on, hold A (accelerate) and stop pausing */
+            if (n64_frames > N64_EMU_PRESS_END) keys |= K_A; else
 #endif
             {
             if (n64_frames > 300u && v < 12u) keys |= K_START;
@@ -597,6 +599,14 @@ int nano_example_main(const struct nanoos_api *api) {
 #endif
                 q = str(q, " "); q = dec(q, mhz); q = str(q, "MHz ");
                 { unsigned em = n64_emumode(); q = str(q, em == 2u ? "dynarec" : em == 1u ? "interp1" : "interp0"); }
+                {   /* MIPS work per picture: thousands of count cycles not skipped as idle, and idle % */
+                    static uint32_t s_ct, s_ci, s_lk;
+                    uint32_t ct = n64_cyc_total - s_ct, ci = n64_cyc_idle - s_ci, lk = n64_dyn_stats[6] - s_lk;
+                    s_ct = n64_cyc_total; s_ci = n64_cyc_idle; s_lk = n64_dyn_stats[6];
+                    q = str(q, " mc "); q = dec(q, (ct - (ci < ct ? ci : ct)) / np / 1000u);
+                    q = str(q, " id "); q = dec(q, ct ? (uint32_t)((uint64_t)ci * 100u / ct) : 0u); q = str(q, "%");
+                    q = str(q, " lk "); q = dec(q, lk / np);   /* dynamic_linker calls per picture */
+                    if (n64_mk64_noaudio) { q = str(q, " na "); q = dec(q, n64_mk64_noaudio); } }
                 /* kernel API table version, and whether it runs with the MMU and D-cache on */
                 q = str(q, " api "); q = dec(q, NGAME_API_TABLE(A)); q = str(q, (A->flags & NGAME_API_MMU) ? " mmu" : " NOMMU");
                 gl_line[0] = 0;
@@ -678,7 +688,7 @@ int nano_example_main(const struct nanoos_api *api) {
                 unsigned nz = 0; for (unsigned i = 0; i < 320u * 240u; ++i) nz += n64_picture[i] != 0; text("lit "); word(nz); word(n64_picture[n64_picture_cm ? 160 * 240 + 119 : 120 * 320 + 160]);
                 text(" st/dr us tex "); word(nano_gl_us_state); word(nano_gl_us_draw); word(nano_gl_tex_loads); text(" rows "); word(nano_gl_soft); text(" wait/copy us "); word(nano_gl_us_wait); word(nano_gl_us_copy);
                 text(" probe "); for (int i = 0; i < 8; ++i) word(nano_gl_probe[i]); }
-            text(" dyn "); for (unsigned i = 0; i < 5u; ++i) word(n64_dyn_stats[i]);
+            text(" dyn "); for (unsigned i = 0; i < 8u; ++i) word(n64_dyn_stats[i]);
             text(" geo "); for (unsigned i = 0; i < 10u; ++i) word(nano_gl_geo[i]);
             text(" cmb "); for (unsigned i = 0; i < 10u; ++i) word(nano_gl_cmb[i]);
             text(" tmemo "); word(nano_tex_memo_skips); word(nano_tmem_gen);

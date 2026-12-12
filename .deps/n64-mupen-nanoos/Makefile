@@ -65,6 +65,8 @@ N64_KEEP_ARRAYS ?= 1
 # copy-out preloads the cached alias ahead of its reads. 0 = the previous loops.
 N64_BURST_BLIT ?= 1
 N64_COPY_PLD ?= 1
+# extra defines for the Mupen64Plus core only (CPU/dynarec experiments)
+N64_CORE_EXTRA ?=
 N64_OPTS := -DN64_ARENA_SMALL=$(N64_ARENA_SMALL) -DN64_ALIAS_READBACK=$(N64_ALIAS_READBACK) -DN64_CPU_PICTURE=$(N64_CPU_PICTURE) -DN64_MK64_FIX=$(N64_MK64_FIX) -DN64_NEVER_SOFT=$(N64_NEVER_SOFT) \
   -DN64_RDRAM_ARENA=$(N64_RDRAM_ARENA) -DN64_NEAR_CLIP=$(N64_NEAR_CLIP) -DN64_NV_NATIVE=$(N64_FAST_VERTS) -DN64_GPU_COMBINE=$(N64_GPU_COMBINE) -DN64_TEX_MEMO=$(N64_TEX_MEMO) -DN64_PIC_COLS=$(N64_PIC_COLS) \
   -DN64_MERGE_DRAWS=$(N64_MERGE_DRAWS) -DN64_KEEP_ARRAYS=$(N64_KEEP_ARRAYS) -DN64_CLIENT_ASYNC=$(N64_CLIENT_ASYNC) \
@@ -94,5 +96,5 @@ APP_LDLIBS := -Wl,--start-group build/engine/n64core.a $(CLIB)/libm.a $(CLIB)/li
 include $(NANOOS_DIR)/sdk/app.mk
 
 build/engine/n64core.a: FORCE
-	$(MAKE) -C engine/mupen -f engine.mk GL=$(N64_GL) TC_BITS=$(N64_TC_BITS) 'GL2DEFS=$(GL2DEFS)' 'EXTRA=$(N64_OPTS)'
+	$(MAKE) -C engine/mupen -f engine.mk GL=$(N64_GL) TC_BITS=$(N64_TC_BITS) 'GL2DEFS=$(GL2DEFS)' 'EXTRA=$(N64_OPTS) $(N64_CORE_EXTRA)'
 FORCE:

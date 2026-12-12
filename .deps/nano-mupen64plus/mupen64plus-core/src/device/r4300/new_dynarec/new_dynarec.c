@@ -399,10 +399,30 @@ static int expirep;
 static u_int dirty_entry_count;
 static u_int copy_size;
 #ifdef NANO_MUPEN
-unsigned n64_dyn_stats[8];   /* 0 blocks compiled, 1 invalidate_block, 2 cache wraps, 3 invalidate_page with blocks, 4 last invalidated block */
+/* NanoOS: link branches to blocks that only live on the dirty list.  A block in a page that is
+   also written as data (Mario Kart 64 keeps code and per-frame data in page 0x802b8) stays
+   dirty, so stock new_dynarec never links branches to it: each call went through
+   dynamic_linker, the hash table and the block's verify stub, ~850 times per VI.  With this on,
+   dynamic_linker links the branch straight to the verify stub.  The stub still compares the
+   MIPS code on every entry, so changed code is still caught; the link is undone the usual way
+   (invalidate_page, cache expiry).  Off: 0 here, or nano_dyn_link_dirty = 0 at run time (it is
+   set per game in nano_mupen.c). */
+#ifndef N64_DYN_FAST_VERIFY   /* 0 = verify dirty blocks with memcmp as before */
+#define N64_DYN_FAST_VERIFY 1
+#endif
+#ifndef N64_DYN_LINK_DIRTY
+#define N64_DYN_LINK_DIRTY 1
+#endif
+unsigned nano_dyn_link_dirty;
+unsigned n64_dyn_stats[8];   /* 0 blocks compiled, 1 invalidate_block, 2 cache wraps, 3 invalidate_page with blocks, 4 last invalidated block,
+                                5 verify_dirty calls, 6 dynamic_linker calls, 7 blocks restored clean */
 /* NanoOS: the 512 KB table lives on the heap (nano_mupen.c) to keep the game's bss within 10 MB */
 extern void *n64_dynarec_hash;
 #define hash_table ((struct ll_entry *(*)[2])n64_dynarec_hash)
+#ifdef N64_BLKMAP   /* emulator profiling only: host start / MIPS start / MIPS length of each compiled block */
+unsigned n64_blkmap[16384][3];
+unsigned n64_dlk[4096][2], n64_dlk_i;   /* dynamic_linker calls that did not link: target, source */
+#endif
 #else
 static struct ll_entry* hash_table[65536][2];
 #endif
@@ -2455,6 +2475,9 @@ static void tlb_speed_hacks()
 /**** Linker ****/
 u_int verify_dirty(struct ll_entry * head)
 {
+#ifdef NANO_MUPEN
+  ++n64_dyn_stats[5];
+#endif
   void *source = NULL;
   if((int)head->start>=0xa0000000&&(int)head->start<0xa07fffff) {
     source=(void *)((uintptr_t)g_dev.rdram.dram+head->start-0xa0000000);
@@ -2479,6 +2502,16 @@ u_int verify_dirty(struct ll_entry * head)
   else
     assert(0);
 
+#if defined(NANO_MUPEN) && N64_DYN_FAST_VERIFY
+  /* NanoOS: blocks are mostly short (Mario Kart 64 verifies 8-instruction blocks ~850 times
+     per VI); compare words inline instead of calling memcmp. */
+  if((((uintptr_t)source|(uintptr_t)head->copy|head->length)&3)==0) {
+    const uint32_t *a=(const uint32_t *)source,*b=(const uint32_t *)head->copy;
+    u_int n=head->length>>2;
+    while(n--) if(*a++!=*b++) return head->vaddr;
+    return 0;
+  }
+#endif
   if(memcmp(source,head->copy,head->length))
     return head->vaddr;
   else
@@ -2651,6 +2684,9 @@ static struct ll_entry *get_dirty(struct r4300_core* r4300,u_int vaddr,u_int fla
 
 static void *dynamic_linker_impl(void * src, u_int vaddr)
 {
+#ifdef NANO_MUPEN
+  ++n64_dyn_stats[6];
+#endif
   assert((vaddr&1)==0);
   struct r4300_core* r4300 = &g_dev.r4300;
   struct ll_entry *head;
@@ -2672,7 +2708,22 @@ static void *dynamic_linker_impl(void * src, u_int vaddr)
   }
 #endif
 
+#if defined(NANO_MUPEN) && defined(N64_BLKMAP)
+  { unsigned k=(n64_dlk_i++)&4095; n64_dlk[k][0]=vaddr; n64_dlk[k][1]=(unsigned)src; }
+#endif
   struct ll_entry **ht_bin=hash_table[((vaddr>>16)^vaddr)&0xFFFF];
+#if defined(NANO_MUPEN) && N64_DYN_LINK_DIRTY && NEW_DYNAREC == NEW_DYNAREC_ARM && !defined(DISABLE_BLOCK_LINKING)
+  if(nano_dyn_link_dirty) {
+    struct ll_entry *dh=(ht_bin[0]&&ht_bin[0]->vaddr==vaddr)?ht_bin[0]:(ht_bin[1]&&ht_bin[1]->vaddr==vaddr)?ht_bin[1]:NULL;
+    // dirty entry (addr is its verify stub), not about to expire from the cache
+    if(dh&&dh->addr!=dh->clean_addr&&
+       (((uintptr_t)dh->addr-(uintptr_t)out)<<(32-TARGET_SIZE_2))>0x60000000+(MAX_OUTPUT_BLOCK_SIZE<<(32-TARGET_SIZE_2))) {
+      void* src_rw=(void*)(((intptr_t)src-(intptr_t)base_addr_rx)+(intptr_t)base_addr);
+      add_link(vaddr, add_pointer(src_rw,dh->addr));
+      return (void*)(((intptr_t)dh->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
+    }
+  }
+#endif
   if(ht_bin[0]&&ht_bin[0]->vaddr==vaddr) return (void *)(((intptr_t)ht_bin[0]->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
   if(ht_bin[1]&&ht_bin[1]->vaddr==vaddr) return (void *)(((intptr_t)ht_bin[1]->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
 
@@ -2784,6 +2835,25 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
 
 // Get address from virtual address
 // This is called from the recompiled JR/JALR instructions
+#if defined(NANO_MUPEN) && defined(N64_BLKMAP)
+/* emulator debugging: state of the block at vaddr */
+unsigned n64_probe[16];
+void n64_dyn_probe(u_int vaddr)
+{
+  u_int page=(vaddr^0x80000000)>>12;
+  struct ll_entry *h; unsigned n=0,m=0,r32=0,clean=0;
+  for(h=jump_in[page];h;h=h->next) { ++n; if(h->vaddr==vaddr) { ++m; r32|=h->reg32; } }
+  n64_probe[0]=vaddr; n64_probe[1]=g_dev.r4300.cached_interp.invalid_code[vaddr>>12];
+  n64_probe[2]=n; n64_probe[3]=m; n64_probe[4]=r32;
+  n=0; m=0;
+  for(h=jump_dirty[page];h;h=h->next) { ++n; if(h->vaddr==vaddr) { ++m; n64_probe[7]=h->start; n64_probe[8]=h->length; n64_probe[9]=verify_dirty(h);
+      n64_probe[10]=(((uintptr_t)h->addr-(uintptr_t)out)<<(32-TARGET_SIZE_2)); n64_probe[11]=(((uintptr_t)h->clean_addr-(uintptr_t)out)<<(32-TARGET_SIZE_2)); clean=h->reg32; } }
+  n64_probe[5]=n; n64_probe[6]=m; n64_probe[12]=clean; n64_probe[13]=restore_candidate[page>>3];
+  n64_probe[14]=g_dev.r4300.new_dynarec_hot_state.memory_map[vaddr>>12];
+  ++n64_probe[15];
+}
+#endif
+
 void *get_addr(u_int vaddr)
 {
   struct r4300_core* r4300 = &g_dev.r4300;
@@ -3143,6 +3213,9 @@ void clean_blocks(u_int page)
               //DebugMessage(M64MSG_VERBOSE, "page=%x, addr=%x",page,head->vaddr);
               //assert(head->vaddr>>12==(page|0x80000));
               struct ll_entry *clean_head=ll_add_32(jump_in+ppage,head->vaddr,head->reg32,head->clean_addr,head->clean_addr,head->start,head->copy,head->length);
+#ifdef NANO_MUPEN
+              ++n64_dyn_stats[7];
+#endif
               struct ll_entry **ht_bin=hash_table[((head->vaddr>>16)^head->vaddr)&0xFFFF];
               if(!head->reg32) {
                 if(ht_bin[0]&&ht_bin[0]->vaddr==head->vaddr) {
@@ -4631,7 +4704,15 @@ static void do_cc(int i,signed char i_regmap[],int *adj,int addr,int taken,int i
   if(taken==TAKEN && i==(ba[i]-start)>>2 && source[i+1]==0) {
     // Idle loop
     idle=(intptr_t)out;
+#if defined(NANO_MUPEN) && NEW_DYNAREC == NEW_DYNAREC_ARM
+    /* NanoOS: add the skipped cycles (-cc when cc<0) to nano_idle_cycles (lr is the scratch register) */
+    emit_readword((intptr_t)&g_dev.r4300.new_dynarec_hot_state.nano_idle_cycles,HOST_TEMPREG);
     emit_test(HOST_CCREG,HOST_CCREG);
+    output_w32(0x404EE00A); /* submi lr, lr, r10 (HOST_CCREG) */
+    emit_writeword(HOST_TEMPREG,(intptr_t)&g_dev.r4300.new_dynarec_hot_state.nano_idle_cycles);
+#else
+    emit_test(HOST_CCREG,HOST_CCREG);
+#endif
 #if NEW_DYNAREC >= NEW_DYNAREC_ARM
     emit_cmovs_imm(0,HOST_CCREG);
 #else
@@ -11982,6 +12063,9 @@ static int new_recompile_block_impl(int addr)
   if(((uintptr_t)out)&7) emit_addnop(13);
   #endif
   assert((uintptr_t)out-beginning<MAX_OUTPUT_BLOCK_SIZE);
+#if defined(NANO_MUPEN) && defined(N64_BLKMAP)
+  { unsigned k=(n64_dyn_stats[0]-1)&16383; n64_blkmap[k][0]=(unsigned)beginning; n64_blkmap[k][1]=start; n64_blkmap[k][2]=slen; }
+#endif
   memcpy(copy,(char*)source,slen*4);
   u_int *ptr=(u_int*)copy;
   ptr[slen]=dirty_entry_count;

@@ -88,6 +88,10 @@ struct new_dynarec_hot_state
     int64_t rd;
     intptr_t ram_offset;
     uintptr_t mini_ht[32][2];
+#ifdef NANO_MUPEN
+    uint32_t nano_idle_cycles;   /* NanoOS: count cycles skipped by idle loops (Debug overlay) */
+    uint32_t nano_pad[3];
+#endif
     uintptr_t memory_map[1048576];
 #else
     char dummy;

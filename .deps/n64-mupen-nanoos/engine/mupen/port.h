@@ -54,6 +54,8 @@ extern unsigned nano_gl_frames, nano_gl_draws, nano_gl_tris, nano_gl_soft;
 extern uint32_t nano_gl_diag[9];
 extern unsigned nano_gl_bad[8];
 extern unsigned n64_dyn_stats[8];
+extern uint32_t n64_mk64_noaudio;               /* Mario Kart 64 audio-task skip: 0 off, 1 armed, 2+ patched */
+extern uint32_t n64_cyc_total, n64_cyc_idle;   /* MIPS count cycles run / skipped in idle loops */
 extern unsigned nano_gl_geo[10];
 extern unsigned nano_gl_alias[2];
 extern unsigned nano_gl_failtm[4];

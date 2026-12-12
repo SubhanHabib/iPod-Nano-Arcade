@@ -25,6 +25,7 @@
 #include "device/cart/cart.h"
 #include "device/pif/pif.h"
 #include "device/r4300/r4300_core.h"
+#include "device/r4300/cp0.h"
 #include "device/rcp/vi/vi_controller.h"
 #include "device/rcp/mi/mi_controller.h"
 #include "device/rcp/rdp/rdp_core.h"
@@ -244,10 +245,31 @@ uint32_t nano_rom_word(uint32_t addr)
     return p ? *(const uint32_t *)(p + (addr % PAGE & ~3u)) : 0;
 }
 
-void nano_rom_dma(uint8_t *dram, uint32_t dram_addr, uint32_t cart_addr, uint32_t length, size_t rom_size, size_t dram_size)
+#ifndef N64_MK64_NOAUDIO
+#define N64_MK64_NOAUDIO 1   /* 0 = run Mario Kart 64's audio frame code as before */
+#endif
+/* Mario Kart 64 (USA): the audio thread mixes sound every frame, and this port never plays
+   sound (audio tasks are dropped in nano_rsp.c).  When set, the call to synthesis_execute
+   (0x800b70ec) in create_next_audio_frame_task (jal at 0x800cb6c4) becomes "move v0, a0", so
+   the command list is left empty.  Everything else (audio resets, the game's audio messages,
+   the task itself) runs as before; returning early from the whole function hangs the game,
+   which waits for audio resets.  Patched in RDRAM at a VI once the game runs (IPL3's checksum
+   covers this code), only for this ROM, and only if the words still match. */
+uint32_t n64_mk64_noaudio;           /* 0 off, 1 = game matched, 2 = patched (Debug overlay) */
+#if N64_MK64_NOAUDIO
+static void mk64_noaudio_patch(void)
 {
-    if (dram_addr >= dram_size) return;
-    if (length > dram_size - dram_addr) length = dram_size - dram_addr;
+    uint32_t *w = (uint32_t *)g_dev.rdram.dram + 0xcb6c4u / 4u;
+    if (w[0] != 0x0c02dc3bu || w[1] != 0x86270000u) return;   /* not loaded yet (or changed) */
+    w[0] = 0x00801025u;              /* move v0, a0  (was jal synthesis_execute) */
+    invalidate_r4300_cached_code(&g_dev.r4300, 0x800cb6c4u, 4);
+    invalidate_r4300_cached_code(&g_dev.r4300, 0xa00cb6c4u, 4);
+    n64_mk64_noaudio = 2;
+}
+#endif
+
+static void rom_dma_copy(uint8_t *dram, uint32_t dram_addr, uint32_t cart_addr, uint32_t length, size_t rom_size)
+{
     while (length) {
         unsigned off = cart_addr % PAGE, n = PAGE - off;
         if (n > length) n = length;
@@ -267,6 +289,13 @@ void nano_rom_dma(uint8_t *dram, uint32_t dram_addr, uint32_t cart_addr, uint32_
         }
         dram_addr += n; cart_addr += n; length -= n;
     }
+}
+
+void nano_rom_dma(uint8_t *dram, uint32_t dram_addr, uint32_t cart_addr, uint32_t length, size_t rom_size, size_t dram_size)
+{
+    if (dram_addr >= dram_size) return;
+    if (length > dram_size - dram_addr) length = dram_size - dram_addr;
+    rom_dma_copy(dram, dram_addr, cart_addr, length, rom_size);
 }
 
 /* ---------------- backends ---------------- */
@@ -420,9 +449,21 @@ static void emu_entry(void)
     for (;;) back_to_app();
 }
 
+/* MIPS count cycles run and cycles the dynarec skipped in idle loops (Debug line 2: "mc") */
+uint32_t n64_cyc_total, n64_cyc_idle;
+static uint32_t cyc_last_count, cyc_last_idle;
 void new_vi(void)
 {
     uint32_t t0 = n64_usec();
+    {   uint32_t c = r4300_cp0_regs(&g_dev.r4300.cp0)[CP0_COUNT_REG], i = g_dev.r4300.new_dynarec_hot_state.nano_idle_cycles;
+        n64_cyc_total += c - cyc_last_count; n64_cyc_idle += i - cyc_last_idle;
+        cyc_last_count = c; cyc_last_idle = i; }
+#ifdef N64_BLKMAP
+    { extern void n64_dyn_probe(unsigned); n64_dyn_probe(0x802b8018u); }
+#endif
+#if N64_MK64_NOAUDIO
+    if (n64_mk64_noaudio == 1 && n64_frames >= 60u) mk64_noaudio_patch();
+#endif
     if (n64_gpu) {
         unsigned p = n64_pictures;
         ++n64_frames; nano_gl_vi();
@@ -467,6 +508,7 @@ int n64_open(void)
     if (rom_head[0] != 0x80371240u) return 0;
     n64_frames = n64_pictures = n64_gfx_tasks = 0;
     n64_us_rsp = n64_us_rdp = n64_us_vi = 0;
+    n64_cyc_total = n64_cyc_idle = cyc_last_count = cyc_last_idle = 0;
     if (!n64_usec) n64_usec = no_clock;
     n64_bank_count = RAM_BYTES / 65536;
 
@@ -478,6 +520,14 @@ int n64_open(void)
     ROM_PARAMS.systemtype = n64_pal() ? SYSTEM_PAL : SYSTEM_NTSC;
     ROM_SETTINGS.savetype = SAVETYPE_EEPROM_4K;
     ROM_SETTINGS.countperop = 2;
+#if N64_MK64_NOAUDIO
+    n64_mk64_noaudio = memcmp(ROM_HEADER.Name, "MARIOKART64", 11) == 0 && ((const uint8_t *)rom_head)[0x3e ^ S8] == 'E'
+                       && rom_head[0x10 / 4] == 0x3e5055b6u;
+#endif
+    {   /* dynarec: link branches to dirty-list blocks (new_dynarec.c N64_DYN_LINK_DIRTY); Mario Kart 64 only for now */
+        extern unsigned nano_dyn_link_dirty;
+        nano_dyn_link_dirty = memcmp(ROM_HEADER.Name, "MARIOKART64", 11) == 0;
+    }
     ROM_SETTINGS.sidmaduration = 0x900;
     ROM_SETTINGS.aidmamodifier = 100;
     g_rom_size = (int)rom_bytes;
