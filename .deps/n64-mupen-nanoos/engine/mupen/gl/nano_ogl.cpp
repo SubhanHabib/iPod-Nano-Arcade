@@ -1370,9 +1370,31 @@ extern "C" int nano_gl_open(u8 *rdram, u8 *dmem, u8 *imem, u32 **regs, u8 *heade
     return direct_target ? 1 : 2;
 }
 
+/* N64_FRAMESKIP 1: after a VI that showed a GL picture, the display lists until the next VI
+ * that follows one of them are not run (gles2n64's own frameskip: the task ends at once with
+ * the RDP interrupt, as its FullSync would raise). The game itself runs every frame; only every
+ * other picture is drawn, converted and shown. 0 = every display list is drawn. */
+#ifndef N64_FRAMESKIP
+#define N64_FRAMESKIP 0
+#endif
+extern "C" { unsigned nano_gl_fs[2]; }   /* display lists run, skipped (report "fs") */
+#if N64_FRAMESKIP
+static uint8_t fs_skip, fs_any;
+#endif
+
 /* one graphics task (HLE) */
 extern "C" void nano_gl_dlist(void)
 {
+#if N64_FRAMESKIP
+    if (fs_skip) {
+        fs_any = 1; ++nano_gl_fs[1];
+        RSP.busy = FALSE; RSP.DList++;
+        *REG.MI_INTR |= MI_INTR_DP;
+        CheckInterrupts();
+        return;
+    }
+#endif
+    ++nano_gl_fs[0];
     MERGE_FLUSH();
     OGL.frame_dl++;
     RSP_ProcessDList();
@@ -1384,12 +1406,21 @@ extern "C" void nano_gl_dlist(void)
 extern "C" void nano_gl_vi(void)
 {
     MERGE_FLUSH();
+#if N64_FRAMESKIP
+    if (fs_skip) { if (fs_any) fs_skip = fs_any = 0; return; }   /* the skipped frame ends at this VI */
+#endif
     if (OGL.frame_prevdl == OGL.frame_dl) return;
     OGL.frame_prevdl = OGL.frame_dl;
     if (OGL.frame_dl > 0) OGL.frame_vsync++;
     if (OGL.mustRenderDlist) {
         OGL.screenUpdate = true;
+#if N64_FRAMESKIP
+        unsigned p = n64_pictures;
         VI_UpdateScreen();
+        fs_skip = n64_pictures != p;   /* a picture was shown: skip the next frame */
+#else
+        VI_UpdateScreen();
+#endif
         OGL.mustRenderDlist = false;
     }
 }

@@ -698,6 +698,8 @@ int nano_example_main(const struct nanoos_api *api) {
             text(" geo "); for (unsigned i = 0; i < 10u; ++i) word(nano_gl_geo[i]);
             text(" cmb "); for (unsigned i = 0; i < 10u; ++i) word(nano_gl_cmb[i]);
             text(" tmemo "); word(nano_tex_memo_skips); word(nano_tmem_gen);
+            {   extern unsigned nano_gl_fs[2];   /* display lists drawn, skipped (N64_FRAMESKIP) */
+                text(" fs "); word(nano_gl_fs[0]); word(nano_gl_fs[1]); }
 #if N64_GL
             {   /* GL runtime packet headers (gl2api.c): words sent, part words, full headers, deltas */
                 extern uint32_t gl2_prof2[8], gl2_delta_headers;
