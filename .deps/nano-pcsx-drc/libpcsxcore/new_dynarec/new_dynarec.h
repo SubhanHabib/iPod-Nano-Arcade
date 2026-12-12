@@ -50,6 +50,7 @@ void new_dyna_clear_cache(void *start, void *end);
 // stale-code guards (see ndrc_check_resume() in new_dynarec.c)
 extern unsigned int ndrc_inv_flag;
 extern unsigned int ndrc_stale_blocks, ndrc_ri_retries;
+extern unsigned int ndrc_resume_checks, ndrc_invalidations;
 void ndrc_check_resume(unsigned int pc);
 
 void new_dyna_start(void *context);

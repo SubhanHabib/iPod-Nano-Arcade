@@ -129,6 +129,18 @@ static struct {
 } cdr;
 alignas(64) static s16 read_buf[CD_FRAMESIZE_RAW_ALIGNED / 2];
 
+/* NanoOS device log (nano_core_diag below): the last commands and IRQs */
+#define NANO_CDR_RING 24
+static struct { u32 cycle; u8 kind, a, b, c; } nano_cdr_ring[NANO_CDR_RING];
+static u32 nano_cdr_n, nano_cdr_cmds, nano_cdr_irqs;
+static void nano_cdr_note(u8 kind, u8 a, u8 b, u8 c)
+{
+	u32 k = nano_cdr_n++ % NANO_CDR_RING;
+	nano_cdr_ring[k].cycle = psxRegs.cycle;
+	nano_cdr_ring[k].kind = kind; nano_cdr_ring[k].a = a;
+	nano_cdr_ring[k].b = b; nano_cdr_ring[k].c = c;
+}
+
 struct SubQ {
 	char res0[12];
 	unsigned char ControlAndADR;
@@ -233,6 +245,10 @@ static void setIrq(u8 irq, int log_cmd)
 	cdr.IrqStat = irq;
 	if ((old ^ new_) & new_)
 		psxHu32ref(0x1070) |= SWAP32((u32)0x4);
+	if (irq) {
+		nano_cdr_irqs++;
+		nano_cdr_note('I', irq, (u8)log_cmd, cdr.ResultC ? cdr.Result[0] : 0);
+	}
 
 #ifdef CDR_LOG_CMD
 	if (cdr.IrqStat)
@@ -1501,6 +1517,8 @@ void cdrWrite1(unsigned char rt) {
 	SysPrintf(" @%08x\n", psxRegs.pc);
 #endif
 
+	nano_cdr_cmds++;
+	nano_cdr_note('C', rt, cdr.ParamC, cdr.ParamC ? cdr.Param[0] : 0);
 	cdr.ResultReady = 0;
 	cdr.Ctrl |= 0x80;
 
@@ -1810,4 +1828,43 @@ int cdrFreeze(void *f, int Mode) {
 void LidInterrupt(void) {
 	getCdInfo();
 	cdrLidSeekInterrupt();
+}
+
+/* NanoOS device log: one text block on where the emulated PS1 is (CPU, IRQs,
+ * timers, CD drive, DMA, GPU, dynarec counters). Called by the host glue. */
+#include <stdio.h>
+#include "psxcounters.h"
+#ifndef DRC_DISABLE
+#include "new_dynarec/new_dynarec.h"
+#endif
+int nano_core_diag(char *out, int cap)
+{
+	int n = 0, i;
+	u32 pc = psxRegs.pc;
+#define P(...) do { if (n < cap) { int r_ = snprintf(out + n, cap - n, __VA_ARGS__); if (r_ > 0) n += r_; } if (n > cap) n = cap; } while (0)
+	P("cd id %.9s label %.32s hacks strict %d\n", CdromId, CdromLabel, (unsigned)(Config.hacks.drc_smc_strict));
+#ifndef DRC_DISABLE
+	P("ndrc hacks %x pergame %x stale %u ri %u resume %u inval %u\n", (unsigned)(ndrc_g.hacks), (unsigned)(ndrc_g.hacks_pergame), (unsigned)(ndrc_stale_blocks), (unsigned)(ndrc_ri_retries), (unsigned)(ndrc_resume_checks), (unsigned)(ndrc_invalidations));
+#endif
+	P("cpu pc %08x epc %08x cause %08x sr %08x ra %08x sp %08x v0 %08x a0 %08x\n", (unsigned)(pc), (unsigned)(psxRegs.CP0.n.EPC), (unsigned)(psxRegs.CP0.n.Cause), (unsigned)(psxRegs.CP0.n.SR), (unsigned)(psxRegs.GPR.n.ra), (unsigned)(psxRegs.GPR.n.sp), (unsigned)(psxRegs.GPR.n.v0), (unsigned)(psxRegs.GPR.n.a0));
+	P("code");
+	for (i = 0; i < 8; i++) {
+		u32 a = (pc & 0x1ffffc) + 4 * i;
+		P(" %08x", (unsigned)((pc & 0x1fffffff) < 0x800000 ? SWAP32(*(u32 *)(psxRegs.ptrs.psxM + a)) : 0));
+	}
+	P("\nirq stat %04x mask %04x events %05x cyc %08x next %08x\n", (unsigned)(psxHu32(0x1070)), (unsigned)(psxHu32(0x1074)), (unsigned)(psxRegs.interrupt), (unsigned)(psxRegs.cycle), (unsigned)(psxRegs.next_interupt));
+	for (i = 0; i < 4; i++)
+		P("t%d m%04x t%04x ", (unsigned)(i), (unsigned)(rcnts[i].mode), (unsigned)(rcnts[i].target));
+	P("\ncd mode %02x read %x play %d mute %d adpcm %d file %d/%d stat %02x irq %02x/%02x busy %03x drive %d loc %02x:%02x:%02x cmds %u irqs %u\n", (unsigned)(cdr.Mode), (unsigned)(cdr.Reading), (unsigned)(cdr.Play), (unsigned)(cdr.Muted), (unsigned)(cdr.AdpcmActive), (unsigned)(cdr.FilterFile), (unsigned)(cdr.FilterChannel), (unsigned)(cdr.StatP), (unsigned)(cdr.IrqStat), (unsigned)(cdr.IrqMask), (unsigned)(cdr.CmdInProgress), (unsigned)(cdr.DriveState), (unsigned)(cdr.SetSectorPlay[0]), (unsigned)(cdr.SetSectorPlay[1]), (unsigned)(cdr.SetSectorPlay[2]), (unsigned)(nano_cdr_cmds), (unsigned)(nano_cdr_irqs));
+	P("cd last (kind val par/cmd x, kcyc ago):");
+	for (i = 0; i < 12 && i < (int)nano_cdr_n; i++) {
+		u32 k = (nano_cdr_n - 1 - i) % NANO_CDR_RING;
+		P(" %c%02x.%02x.%02x@%u", nano_cdr_ring[k].kind, (unsigned)(nano_cdr_ring[k].a), (unsigned)(nano_cdr_ring[k].b), (unsigned)(nano_cdr_ring[k].c), (unsigned)((psxRegs.cycle - nano_cdr_ring[k].cycle) >> 10));
+	}
+	P("\ndma dpcr %08x dicr %08x", (unsigned)(psxHu32(0x10f0)), (unsigned)(psxHu32(0x10f4)));
+	for (i = 0; i < 7; i++)
+		P(" %d:%08x/%08x/%08x", (unsigned)(i), (unsigned)(psxHu32(0x1080 + i * 16)), (unsigned)(psxHu32(0x1084 + i * 16)), (unsigned)(psxHu32(0x1088 + i * 16)));
+	P("\ngpu status %08x\n", (unsigned)((u32)GPU_readStatus()));
+#undef P
+	return n;
 }

@@ -1796,12 +1796,14 @@ static void unlink_jumps_vaddr_range(u_int start, u_int end)
 // into it (an event may have overwritten the code that is running)
 u_int ndrc_inv_flag;
 u_int ndrc_stale_blocks, ndrc_ri_retries;
+u_int ndrc_resume_checks, ndrc_invalidations;   // counters for the device log (nano_core_diag)
 
 static void invalidate_block(struct block_info *block)
 {
   u_int i;
 
   ndrc_inv_flag = 1;
+  ndrc_invalidations++;
   block->is_dirty = 1;
   unlink_jumps_vaddr_range(block->start, block->start + block->len);
   for (i = 0; i < block->jump_in_cnt; i++)
@@ -1937,6 +1939,7 @@ void ndrc_check_resume(u_int pc)
 
   if ((pc & 0x1fffffff) >= 0x800000) // RAM only
     return;
+  ndrc_resume_checks++;
   for (page = start_page; page <= end_page; page++) {
     struct block_info *block;
     for (block = blocks[page]; block != NULL; block = block->next_by_vaddr) {
