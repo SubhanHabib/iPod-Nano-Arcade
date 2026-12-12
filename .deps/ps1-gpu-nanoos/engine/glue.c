@@ -244,10 +244,21 @@ static bool environment(unsigned cmd, void *value) {
 #endif
         else if (!strcmp(v->key, "pcsx_rearmed_frameskip")) v->value = "disabled";
         /* speed: skip drawing (not emulating) at most 1 frame in a row while the host is behind */
+#ifdef PS1_FRAMESKIP_AUTO   /* A/B test: skip drawing 1 picture (never 2 in a row) while the host is behind, so the game keeps full speed */
+        else if (!strcmp(v->key, "pcsx_rearmed_frameskip_type")) v->value = "auto";
+#else
         else if (!strcmp(v->key, "pcsx_rearmed_frameskip_type")) v->value = "disabled";   /* v21: draw every picture the game makes */
+#endif
         else if (!strcmp(v->key, "pcsx_rearmed_frameskip_threshold")) v->value = "50";
         else if (!strcmp(v->key, "pcsx_rearmed_frameskip_interval")) v->value = "1";
         else if (!strcmp(v->key, "pcsx_rearmed_gpu_unai_fast_lighting")) v->value = "enabled";
+        /* PS1_UNAI_DITHER=0 (A/B test): unai stops dithering, like the MBX renderer (which never
+           dithers), and draws faster (Crash in-level: ~45% of pixels skip the dither step, flat-lit
+           walls/floors become unlit draws, same-colour quads become sprites). 1 = PS1 dithering (as before). */
+#ifndef PS1_UNAI_DITHER
+#define PS1_UNAI_DITHER 1
+#endif
+        else if (!strcmp(v->key, "pcsx_rearmed_dithering")) v->value = PS1_UNAI_DITHER ? "enabled" : "disabled";
         /* dynarec speed: skip GTE flag and unused-register work, CPU stall timing and icache
            emulation, PS1 CPU at the default 57%. Self-modifying-code checks stay ON: without them
            Gran Turismo jumps into nothing on its Notice screen ("Compile at bogus memory address").
