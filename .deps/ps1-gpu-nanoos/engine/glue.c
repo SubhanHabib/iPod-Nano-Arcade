@@ -397,6 +397,17 @@ const char *ps1_core_start(const char *disc_dir) {
       smc_file = true;
 #endif
       ndrc_smc_strict_force = smc_file; }
+    /* A/B builds: -DNANO_GTE_EXACT=1 exact GTE results for every game, -1 for none
+       (default 0: the game list, Gran Turismo) */
+#ifndef NANO_GTE_EXACT
+#define NANO_GTE_EXACT 0
+#endif
+    { extern int ndrc_gte_exact_force; ndrc_gte_exact_force = NANO_GTE_EXACT; }
+#endif
+    /* A/B builds: -DNANO_CDR_SEEK_LEGACY brings back the CD seek that can stay stuck
+       (before the upstream "cdrom: fix seek getting stuck" port) */
+#ifdef NANO_CDR_SEEK_LEGACY
+    { extern int cdr_seek_legacy; cdr_seek_legacy = 1; ps1_host_mark("core: legacy CD seek (A/B)"); }
 #endif
     if (cue) {
         f = ps1_host_open(dir);

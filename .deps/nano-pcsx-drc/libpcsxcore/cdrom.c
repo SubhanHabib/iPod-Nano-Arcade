@@ -178,6 +178,13 @@ unsigned char Test23[] = { 0x43, 0x58, 0x44, 0x32, 0x39 ,0x34, 0x30, 0x51 };
 #define cdReadTime (PSXCLK / 75)
 
 #define LOCL_INVALID 0xff
+
+/* upstream 48c793c "cdrom: fix seek getting stuck" and 017d2fe "cdrom: lessen
+ * effects of reset/init" are ported below. A command sent while a SeekL/SeekP
+ * waits for its 2nd response cancels that response, which used to leave the drive
+ * in the seek state for good. Set by the host (A/B builds only) to get the old
+ * behaviour back. */
+int cdr_seek_legacy;
 #define SUBQ_FORWARD_SECTORS 2u
 
 enum drive_state {
@@ -699,7 +706,8 @@ static void softReset(void)
 	}
 
 	cdr.FifoOffset = DATA_SIZE; // fifo empty
-	cdr.LocL[0] = LOCL_INVALID;
+	if (cdr_seek_legacy)
+		cdr.LocL[0] = LOCL_INVALID;
 	cdr.Mode = MODE_SIZE_2340;
 	cdr.Muted = FALSE;
 	SPU_setCDvol(cdr.AttenuatorLeftToLeft, cdr.AttenuatorLeftToRight,
@@ -770,6 +778,21 @@ void cdrInterrupt(void) {
 	case DRIVESTATE_RESCAN_CD:
 		// no disk or busy with the initial scan, allowed cmds are limited
 		not_ready = CMD_WHILE_NOT_READY;
+		break;
+	case DRIVESTATE_SEEK:
+		// the seek ends on time even if its 2nd response was cancelled
+		if (!cdr_seek_legacy && !cdr.Reading
+		    && (s32)(psxRegs.cycle - cdr.LastReadSeekCycles) >= 0) {
+			SetPlaySeekRead(cdr.StatP, 0);
+			Find_CurTrack(cdr.SetSectorPlay);
+			read_ok = ReadTrack(cdr.SetSectorPlay);
+			if (read_ok && (buf = cdra_getBuffer()))
+				memcpy(cdr.LocL, buf, 8);
+			UpdateSubq(cdr.SetSectorPlay);
+			cdr.DriveState = DRIVESTATE_STANDBY;
+			cdr.TrackChanged = FALSE;
+			cdr.Result[0] = cdr.StatP;
+		}
 		break;
 	case DRIVESTATE_PAUSED:
 		if ((u32)(psxRegs.cycle - cdr.LastPauseCycles) > 100000u) {
@@ -1099,14 +1122,18 @@ void cdrInterrupt(void) {
 			- fix capcom logo
 			*/
 			second_resp_time = cdReadTime + seekTime;
+			if (!cdr_seek_legacy)
+				cdr.LastReadSeekCycles = psxRegs.cycle + second_resp_time;
 			start_rotating = 1;
 			break;
 
 		case CdlSeekL + CMD_PART2:
 		case CdlSeekP + CMD_PART2:
+			IrqStat = Complete;
+			if (!cdr_seek_legacy)
+				break; // handled in the DriveState switch above
 			SetPlaySeekRead(cdr.StatP, 0);
 			cdr.Result[0] = cdr.StatP;
-			IrqStat = Complete;
 
 			Find_CurTrack(cdr.SetSectorPlay);
 			read_ok = ReadTrack(cdr.SetSectorPlay);
@@ -1272,6 +1299,8 @@ void cdrInterrupt(void) {
 			else if (canDoTurbo())
 				cycles = cdReadTime / 2;
 			CDRPLAYREAD_INT(cycles, 1);
+			if (!cdr_seek_legacy)
+				cdr.LastReadSeekCycles = psxRegs.event_cycles[PSXINT_CDREAD];
 
 			SetPlaySeekRead(cdr.StatP, STATUS_SEEK);
 			start_rotating = 1;
@@ -1764,6 +1793,7 @@ void cdrReset() {
 	cdr.FilterChannel = 0;
 	cdr.IrqMask = 0x1f;
 	cdr.IrqStat = NoIntr;
+	cdr.LocL[0] = LOCL_INVALID;
 
 	// BIOS player - default values
 	cdr.AttenuatorLeftToLeft = 0x80;
@@ -1842,7 +1872,7 @@ int nano_core_diag(char *out, int cap)
 	int n = 0, i;
 	u32 pc = psxRegs.pc;
 #define P(...) do { if (n < cap) { int r_ = snprintf(out + n, cap - n, __VA_ARGS__); if (r_ > 0) n += r_; } if (n > cap) n = cap; } while (0)
-	P("cd id %.9s label %.32s hacks strict %d\n", CdromId, CdromLabel, (unsigned)(Config.hacks.drc_smc_strict));
+	P("cd id %.9s label %.32s hacks strict %d gte %d seek %s\n", CdromId, CdromLabel, (unsigned)(Config.hacks.drc_smc_strict), (unsigned)(Config.hacks.drc_gte_exact), cdr_seek_legacy ? "old" : "new");
 #ifndef DRC_DISABLE
 	P("ndrc hacks %x pergame %x stale %u ri %u resume %u inval %u\n", (unsigned)(ndrc_g.hacks), (unsigned)(ndrc_g.hacks_pergame), (unsigned)(ndrc_stale_blocks), (unsigned)(ndrc_ri_retries), (unsigned)(ndrc_resume_checks), (unsigned)(ndrc_invalidations));
 #endif
@@ -1855,7 +1885,7 @@ int nano_core_diag(char *out, int cap)
 	P("\nirq stat %04x mask %04x events %05x cyc %08x next %08x\n", (unsigned)(psxHu32(0x1070)), (unsigned)(psxHu32(0x1074)), (unsigned)(psxRegs.interrupt), (unsigned)(psxRegs.cycle), (unsigned)(psxRegs.next_interupt));
 	for (i = 0; i < 4; i++)
 		P("t%d m%04x t%04x ", (unsigned)(i), (unsigned)(rcnts[i].mode), (unsigned)(rcnts[i].target));
-	P("\ncd mode %02x read %x play %d mute %d adpcm %d file %d/%d stat %02x irq %02x/%02x busy %03x drive %d loc %02x:%02x:%02x cmds %u irqs %u\n", (unsigned)(cdr.Mode), (unsigned)(cdr.Reading), (unsigned)(cdr.Play), (unsigned)(cdr.Muted), (unsigned)(cdr.AdpcmActive), (unsigned)(cdr.FilterFile), (unsigned)(cdr.FilterChannel), (unsigned)(cdr.StatP), (unsigned)(cdr.IrqStat), (unsigned)(cdr.IrqMask), (unsigned)(cdr.CmdInProgress), (unsigned)(cdr.DriveState), (unsigned)(cdr.SetSectorPlay[0]), (unsigned)(cdr.SetSectorPlay[1]), (unsigned)(cdr.SetSectorPlay[2]), (unsigned)(nano_cdr_cmds), (unsigned)(nano_cdr_irqs));
+	P("\ncd mode %02x read %x play %d mute %d adpcm %d file %d/%d stat %02x irq %02x/%02x busy %03x drive %d seekend %d loc %02x:%02x:%02x cmds %u irqs %u\n", (unsigned)(cdr.Mode), (unsigned)(cdr.Reading), (unsigned)(cdr.Play), (unsigned)(cdr.Muted), (unsigned)(cdr.AdpcmActive), (unsigned)(cdr.FilterFile), (unsigned)(cdr.FilterChannel), (unsigned)(cdr.StatP), (unsigned)(cdr.IrqStat), (unsigned)(cdr.IrqMask), (unsigned)(cdr.CmdInProgress), (unsigned)(cdr.DriveState), (int)(psxRegs.cycle - cdr.LastReadSeekCycles), (unsigned)(cdr.SetSectorPlay[0]), (unsigned)(cdr.SetSectorPlay[1]), (unsigned)(cdr.SetSectorPlay[2]), (unsigned)(nano_cdr_cmds), (unsigned)(nano_cdr_irqs));
 	P("cd last (kind val par/cmd x, kcyc ago):");
 	for (i = 0; i < 12 && i < (int)nano_cdr_n; i++) {
 		u32 k = (nano_cdr_n - 1 - i) % NANO_CDR_RING;
