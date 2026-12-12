@@ -62,6 +62,7 @@ unsigned n64_ram_bytes = 0x400000u;
 uintptr_t n64_gpu_alias;
 unsigned n64_frames, n64_pictures, n64_bank_count, n64_error, n64_gfx_tasks, n64_tc_used;
 uint16_t *n64_picture;              /* 320x240 RGB565, on the heap (core_blocks) */
+uint8_t n64_picture_cm, n64_picture_cm_ok;   /* see port.h */
 void *n64_dynarec_hash;             /* new_dynarec's 64K x 2 block hash, on the heap */
 unsigned n64_rom_reads, n64_rom_evictions;
 
@@ -336,7 +337,8 @@ static void scan_picture(void)
     unsigned xs = r[VI_X_SCALE_REG] & 0xfff, ys = r[VI_Y_SCALE_REG] & 0xfff;
     unsigned width = ((xs ? xs : 0x200) * hvideo) >> 10, height = ((ys ? ys : 0x200) * vvideo) >> 10;
     unsigned bytes = mode == 2 ? 2 : 4;
-    changed = 0;
+    changed = n64_picture_cm;   /* rows replace a column-order GPU picture */
+    n64_picture_cm = 0;
     if (mode < 2 || !width || !height || !stride || width > 2048 || height > 1024 ||
         start >= RAM_BYTES || ((uint64_t)(height - 1) * stride + width) * bytes > RAM_BYTES - start) {
         for (unsigned i = 0; i < 320 * 240; ++i) put(n64_picture + i, 0);

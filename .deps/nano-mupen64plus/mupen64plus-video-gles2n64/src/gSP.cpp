@@ -152,6 +152,14 @@ u32 __indexmap_getnew(u32 index, u32 num)
 }
 //#endif
 
+#ifdef NANO_GL
+/* Debug line 3 "gv": time in the vertex commands (transform, lighting, clip codes) */
+extern "C" { unsigned nano_gsp_us_vertex; extern uint32_t (*n64_usec)(void); }
+struct NanoVertexTimer { uint32_t t; NanoVertexTimer() : t(n64_usec()) {} ~NanoVertexTimer() { nano_gsp_us_vertex += n64_usec() - t; } };
+#define NANO_VERTEX_TIMER NanoVertexTimer nano_vt_
+#else
+#define NANO_VERTEX_TIMER
+#endif
 void gSPTriangle(s32 v0, s32 v1, s32 v2)
 {
     if ((v0 < INDEXMAP_SIZE) && (v1 < INDEXMAP_SIZE) && (v2 < INDEXMAP_SIZE))
@@ -748,6 +756,7 @@ void gSPVertex( u32 v, u32 n, u32 v0 )
 #ifdef __TRIBUFFER_OPT
     gSPFlushTriangles();
 #endif
+    NANO_VERTEX_TIMER;   /* after the flush: the draws it issues are counted in dr */
 
     u32 address = RSP_SegmentToPhysical( v );
 
@@ -837,6 +846,7 @@ void gSPCIVertex( u32 v, u32 n, u32 v0 )
 #ifdef __TRIBUFFER_OPT
     gSPFlushTriangles();
 #endif
+    NANO_VERTEX_TIMER;   /* after the flush: the draws it issues are counted in dr */
 
     u32 address = RSP_SegmentToPhysical( v );
 
@@ -926,6 +936,7 @@ void gSPCIVertex( u32 v, u32 n, u32 v0 )
 
 void gSPDMAVertex( u32 v, u32 n, u32 v0 )
 {
+    NANO_VERTEX_TIMER;
 
     u32 address = gSP.DMAOffsets.vtx + RSP_SegmentToPhysical( v );
 

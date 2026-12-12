@@ -37,6 +37,7 @@ static int soft_file;   /* /Data/N64/SOFTRDP chose the software RDP */
 void gl2_egl_stats(uint32_t *frames, uint32_t *software, uint32_t *fault);
 uint32_t gl2_egl_recoveries(void);
 extern int gl2_egl_last_rc, gl2_egl_last_site;
+extern unsigned nano_gl_cmb[10], nano_tex_memo_skips, nano_tmem_gen;
 #endif
 static char *tenths(char *p, uint32_t x10) { p = dec(p, x10 / 10u); *p++ = '.'; *p++ = (char)('0' + x10 % 10u); *p = 0; return p; }
 
@@ -137,6 +138,59 @@ static void blit(uint32_t *fb, const uint16_t *src) {
     }
 }
 
+#ifndef N64_PIC_COLS
+#define N64_PIC_COLS 0
+#endif
+#if N64_PIC_COLS
+/* the picture in the panel's column order (n64_picture_cm, see port.h): one straight run */
+#ifndef N64_BURST_BLIT
+#define N64_BURST_BLIT 1
+#endif
+#if N64_BURST_BLIT && defined(__arm__)
+/* The LCD back buffer is Strongly-ordered memory (kernel memory map): every single-word
+ * store is its own bus write that the core waits for. Store 4 words per STM instead. */
+static inline void st4(uint32_t **o, const uint32_t *t) {
+    __asm__ volatile("ldmia %1, {r0-r3}\n\tstmia %0!, {r0-r3}" : "+r"(*o) : "r"(t) : "r0", "r1", "r2", "r3", "memory");
+}
+static void blit_cm(uint32_t *fb, const uint16_t *src) {
+    uint32_t *o = fb + OX * 240, t[8];
+    const uint32_t *s = (const uint32_t *)src;
+    for (unsigned i = 0; i < 320u * 240u / 2u; i += 4u, s += 4) {
+        for (unsigned k = 0; k < 4u; ++k) { uint32_t w = s[k]; t[2 * k] = rgb(w & 0xffffu); t[2 * k + 1] = rgb(w >> 16); }
+        st4(&o, t); st4(&o, t + 4);
+    }
+}
+/* ap_clear_outside for the full-height landscape picture: the columns left and right of it */
+static void clear_sides(uint32_t *fb) {
+    static const uint32_t k[4] = { 0xff000000u, 0xff000000u, 0xff000000u, 0xff000000u };
+    uint32_t *o = fb;
+    for (unsigned i = 0; i < OX * 240u; i += 4u) st4(&o, k);
+    o = fb + (OX + 320) * 240;
+    for (unsigned i = (OX + 320) * 240u; i < 432u * 240u; i += 4u) st4(&o, k);
+}
+#define CLEAR_SIDES(fb) clear_sides(fb)
+#else
+static void blit_cm(uint32_t *fb, const uint16_t *src) {
+    uint32_t *o = fb + OX * 240;
+    const uint32_t *s = (const uint32_t *)src;
+    for (unsigned i = 0; i < 320u * 240u / 2u; ++i, o += 2) { uint32_t w = s[i]; o[0] = rgb(w & 0xffffu); o[1] = rgb(w >> 16); }
+}
+#define CLEAR_SIDES(fb) ap_clear_outside(fb, OX, 0, 320, 240)
+#endif
+/* portrait, only for the frame after turning the iPod: gk_blit_p43 reading the column order */
+static void blit_p43_cm(uint32_t *fb, const uint16_t *src) {
+    uint32_t *o = fb;
+    for (unsigned py = 0; py < 180; ++py) {
+        const uint16_t *s = src + 239 - (py * 4u + 1u) / 3u;
+        for (unsigned k = 0; k < 80; ++k, o += 3) {
+            uint32_t p0 = s[(4 * k) * 240], p1 = s[(4 * k + 1) * 240], p2 = s[(4 * k + 2) * 240], p3 = s[(4 * k + 3) * 240];
+            uint32_t m = GK_AVG565(p1, p2);
+            o[0] = GK_565(p0); o[1] = GK_565(m); o[2] = GK_565(p3);
+        }
+    }
+}
+#endif
+
 /* ---------- controls ---------- */
 enum { K_A = 0x8000, K_B = 0x4000, K_Z = 0x2000, K_START = 0x1000, K_DU = 0x0800, K_DD = 0x0400,
        K_DL = 0x0200, K_DR = 0x0100, K_L = 0x0020, K_R = 0x0010, K_CU = 0x0008, K_CD = 0x0004,
@@ -222,6 +276,9 @@ static int touch_keys(int *menu) {
 static const uint16_t *pad_src;
 static uint32_t pad_base(int x, int y) {
     if ((unsigned)(x - OX) >= 320u) return 0xff000000u;
+#if N64_PIC_COLS
+    if (n64_picture_cm) return rgb(pad_src[(x - OX) * 240 + 239 - y]);
+#endif
     return rgb(pad_src[y * 320 + (x - OX)]);
 }
 static void tri(uint32_t *fb, int cx, int cy, int dir, uint32_t c) {   /* 0 up 1 right 2 down 3 left */
@@ -348,6 +405,9 @@ int nano_example_main(const struct nanoos_api *api) {
     ui_init(api, UI_N64);
     gk_init(api, "Nintendo 64", 0);   /* no sound in this port: nothing to silence */
     gk.on_debug = debug_switch; debug_switch(gk.debug);
+#ifdef N64_EMU_PROF   /* emulator test builds only: the GL runtime profile (report line 4) without the Debug menu */
+    debug_switch(1);
+#endif
     fault_install();
     text("NANOOS N64 build " __DATE__ " " __TIME__);
     if (nano_app_init(api) != 0) { text("\nN64 FAIL init\n"); publish(); return 1; }
@@ -490,12 +550,18 @@ int nano_example_main(const struct nanoos_api *api) {
 #ifdef NANO_EMU_FILES_ADDR
         {   /* NanoEmu has no touch: press Start, then A, now and then to get past the menus */
             unsigned v = n64_frames % 150u;
+#ifdef N64_EMU_AUTO_END   /* after this frame: hold A only (MK64: drive instead of pausing) */
+            if (n64_frames > N64_EMU_AUTO_END) keys |= K_A; else
+#endif
+            {
             if (n64_frames > 300u && v < 12u) keys |= K_START;
             if (n64_frames > 300u && v >= 75u && v < 87u) keys |= K_A;
+            }
         }
 #endif
         n64_keys(keys, stick_x, stick_y);
 
+        n64_picture_cm_ok = (uint8_t)!gk_portrait();   /* the GPU copy's picture order (N64_PIC_COLS) */
         uint32_t a = A->usec(), p0 = n64_pictures;
         while (n64_pictures == p0 && !n64_error && A->usec() - a < 40000u) n64_step(4096);
         uint32_t b = A->usec();
@@ -546,6 +612,12 @@ int nano_example_main(const struct nanoos_api *api) {
                     q = str(q, " tu "); q = tenths(q, (nano_gl_us_tu - s_gtu) / nf / 100u); q = str(q, " up "); q = tenths(q, (nano_gl_us_up - s_gup) / nf / 100u);
                     q = str(q, " dr "); q = tenths(q, (nano_gl_us_draw - s_gdr) / nf / 100u);
                     q = str(q, " w "); q = dec(q, (nano_gl_us_wait - s_wait) / nf / 1000u); q = str(q, "/"); q = dec(q, nano_gl_wait_max / 1000u);
+                    {   /* triangle draws outside st/dr: vertex gather+clip, fold+program+state calls */
+                        static uint32_t s_gvx, s_gfd, s_gsv;
+                        q = str(q, " vx "); q = tenths(q, (nano_gl_us_vtx - s_gvx) / nf / 100u);
+                        q = str(q, " fd "); q = tenths(q, (nano_gl_us_fold - s_gfd) / nf / 100u);
+                        q = str(q, " gv "); q = tenths(q, (nano_gsp_us_vertex - s_gsv) / nf / 100u);   /* gSP vertex transform/light/clip */
+                        s_gvx = nano_gl_us_vtx; s_gfd = nano_gl_us_fold; s_gsv = nano_gsp_us_vertex; }
                     q = str(q, " cp "); q = tenths(q, (nano_gl_us_copy - s_gcp) / nf / 100u);
                     q = str(q, " tx "); q = dec(q, nano_gl_tex_loads - s_gtx);
                     /* texture switches per GL frame / the bind+parameter GL calls they made */
@@ -574,6 +646,10 @@ int nano_example_main(const struct nanoos_api *api) {
             if (redraw) --redraw;
             wait_ready();
             uint32_t *fb = A->lcd_back();
+#if N64_PIC_COLS
+            if (n64_picture_cm) { if (gk_portrait()) blit_p43_cm(fb, n64_picture); else { blit_cm(fb, n64_picture); CLEAR_SIDES(fb); } }
+            else
+#endif
             if (gk_portrait()) gk_blit_p43(fb, n64_picture, 320, 0, 180);
             else {
                 blit(fb, n64_picture);
@@ -599,11 +675,26 @@ int nano_example_main(const struct nanoos_api *api) {
             text("rsp/rdp/vi us "); word(n64_us_rsp); word(n64_us_rdp); word(n64_us_vi); text(split_line); text(" | "); text(diag_line); text(" | "); text(gl_line); text(" | "); text(gp_line);
             if (nano_gl_failed) { text(" GLFAIL "); word((uint32_t)nano_gl_failed); }
             if (n64_gpu) { text(" gl f/d/t "); word(nano_gl_frames); word(nano_gl_draws); word(nano_gl_tris);
-                unsigned nz = 0; for (unsigned i = 0; i < 320u * 240u; ++i) nz += n64_picture[i] != 0; text("lit "); word(nz); word(n64_picture[120 * 320 + 160]);
+                unsigned nz = 0; for (unsigned i = 0; i < 320u * 240u; ++i) nz += n64_picture[i] != 0; text("lit "); word(nz); word(n64_picture[n64_picture_cm ? 160 * 240 + 119 : 120 * 320 + 160]);
                 text(" st/dr us tex "); word(nano_gl_us_state); word(nano_gl_us_draw); word(nano_gl_tex_loads); text(" rows "); word(nano_gl_soft); text(" wait/copy us "); word(nano_gl_us_wait); word(nano_gl_us_copy);
                 text(" probe "); for (int i = 0; i < 8; ++i) word(nano_gl_probe[i]); }
             text(" dyn "); for (unsigned i = 0; i < 5u; ++i) word(n64_dyn_stats[i]);
             text(" geo "); for (unsigned i = 0; i < 10u; ++i) word(nano_gl_geo[i]);
+            text(" cmb "); for (unsigned i = 0; i < 10u; ++i) word(nano_gl_cmb[i]);
+            text(" tmemo "); word(nano_tex_memo_skips); word(nano_tmem_gen);
+#if N64_GL
+            {   /* GL runtime packet headers (gl2api.c): words sent, part words, full headers, deltas */
+                extern uint32_t gl2_prof2[8], gl2_delta_headers;
+                text(" hdr "); word(gl2_prof2[4]); word(gl2_prof2[5]); word(gl2_prof2[6]); word(gl2_prof2[7]); }
+#if GL2_CLIENT_ASYNC
+            {   extern uint32_t gl2_client_async_stats[4], gl2_client_async_on;   /* queued draws, queued words, ring syncs, on, synchronous packets */
+                text(" aq "); for (unsigned i = 0; i < 3u; ++i) word(gl2_client_async_stats[i]); word(gl2_client_async_on); word(gl2_client_async_stats[3]); }
+#endif
+#if N64_MERGE_DRAWS
+            {   extern unsigned nano_gl_merged;   /* triangle draws appended to the previous GL draw */
+                text(" mg "); word(nano_gl_merged); }
+#endif
+#endif
             nano_gl_geo[0] = nano_gl_geo[1] = nano_gl_geo[2] = nano_gl_geo[5] = 0;
             if (nano_gl_bad[0] || nano_gl_bad[3]) { text(" glbad"); for (unsigned i = 0; i < 8u; ++i) word(nano_gl_bad[i]); }
             publish();

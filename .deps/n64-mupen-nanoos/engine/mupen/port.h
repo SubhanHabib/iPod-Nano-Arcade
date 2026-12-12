@@ -23,6 +23,11 @@ extern unsigned n64_frames;               /* video interrupts */
 extern unsigned n64_pictures;             /* video interrupts whose picture changed */
 extern unsigned n64_bank_count, n64_error;
 extern uint16_t *n64_picture;             /* RGB565, 320x240 (heap, set by n64_cache_init) */
+/* N64_PIC_COLS: n64_picture_cm 1 = the picture is stored in the landscape panel's order,
+ * column x then row 239 - y (picture(x, y) = n64_picture[x * 240 + 239 - y]), so the GPU copy and
+ * the landscape blit are straight runs; 0 = rows of 320. The app sets n64_picture_cm_ok in
+ * landscape; the GPU copy uses the column order only then. */
+extern uint8_t n64_picture_cm, n64_picture_cm_ok;
 /* cartridge page cache (32 KiB pages): set up after the size is known, then fill.
  * n64_cache_init first takes the core's own blocks (n64_core_bytes in all). */
 unsigned n64_core_bytes(void);
@@ -65,6 +70,8 @@ extern uintptr_t n64_gpu_alias;
 unsigned n64_emumode(void);
 extern int nano_gl_failed;   /* GL path gave up; see nano_ogl.cpp */
 extern unsigned nano_gl_us_state, nano_gl_us_draw, nano_gl_tex_loads, nano_gl_us_wait, nano_gl_us_copy;
+extern unsigned nano_gl_us_vtx, nano_gl_us_fold;
+extern unsigned nano_gsp_us_vertex;   /* gSP.cpp: gSPVertex/CIVertex/DMAVertex time (Debug line 3 gv) */
 extern unsigned nano_gl_us_tu, nano_gl_us_up;
 extern unsigned nano_gl_tex_switch, nano_gl_tex_calls;   /* texture switches, and the bind/parameter GL calls they made */
 #ifdef __cplusplus

@@ -29,6 +29,19 @@
 #include "CRC.h"
 #include "convert.h"
 #include "2xSAI.h"
+#if defined NANO_GL && N64_MERGE_DRAWS
+/* nano_ogl.cpp may hold back a triangle draw to append the next one (N64_MERGE_DRAWS): every
+ * texture GL call below first issues it, so it still sees the bindings and texels it was made with. */
+extern "C" void nano_gl_merge_flush(void);
+#define glActiveTexture(a) (nano_gl_merge_flush(), glActiveTexture(a))
+#define glBindTexture(a, b) (nano_gl_merge_flush(), glBindTexture(a, b))
+#define glDeleteTextures(a, b) (nano_gl_merge_flush(), glDeleteTextures(a, b))
+#define glGenTextures(a, b) (nano_gl_merge_flush(), glGenTextures(a, b))
+#define glGenerateMipmap(a) (nano_gl_merge_flush(), glGenerateMipmap(a))
+#define glPixelStorei(a, b) (nano_gl_merge_flush(), glPixelStorei(a, b))
+#define glTexImage2D(a, b, c, d, e, f, g, h, i) (nano_gl_merge_flush(), glTexImage2D(a, b, c, d, e, f, g, h, i))
+#define glTexParameteri(a, b, c) (nano_gl_merge_flush(), glTexParameteri(a, b, c))
+#endif
 //#include "FrameBuffer.h"
 
 #ifdef NANO_GL
@@ -75,8 +88,43 @@ void TextureCache_Param( u32 unit, GLenum pname, GLint value )
     }
     glTexParameteri( GL_TEXTURE_2D, pname, value ); ++nano_gl_tex_calls;
 }
+#ifndef N64_TEX_MEMO
+#define N64_TEX_MEMO 0
+#endif
+extern "C" { unsigned nano_tex_memo_skips; }
+#if N64_TEX_MEMO
+/* TextureCache_Update repeat check. gles2n64 never clears CHANGED_TILE/TMEM/TEXTURE, so every
+ * draw after the first texture runs the whole update (size maths and a TMEM CRC). A call whose
+ * inputs all equal those of the last call on the unit that hit cache.current[t] would hit it
+ * again: skip it. The inputs: the tile and load tile (contents and which), texture mode, load
+ * type, texrect size, otherMode high word (texture LUT), TMEM loads (nano_tmem_gen) and the
+ * cache's deletions (nano_cache_gen: a freed texture's address can come back). */
+extern "C" { extern unsigned nano_tmem_gen; }
+static u32 nano_cache_gen = 1;
+struct NanoTexMemo { u32 valid, tmem_gen, cache_gen, mode, load_type, rw, rh, omh; const gDPTile *tile, *load; CachedTexture *cur; gDPTile tv, lv; };
+static NanoTexMemo nano_memo[2];
+static inline void nano_memo_fill( NanoTexMemo *m, u32 t )
+{
+    m->tmem_gen = nano_tmem_gen; m->cache_gen = nano_cache_gen; m->mode = gDP.textureMode; m->load_type = gDP.loadType;
+    m->rw = gDP.texRect.width; m->rh = gDP.texRect.height; m->omh = gDP.otherMode.h;
+    m->tile = gSP.textureTile[t]; m->load = gDP.loadTile; m->cur = cache.current[t];
+    memcpy(&m->tv, gSP.textureTile[t], sizeof(gDPTile));
+    if (gDP.loadTile) memcpy(&m->lv, gDP.loadTile, sizeof(gDPTile)); else memset(&m->lv, 0, sizeof(gDPTile));
+}
+static inline int nano_memo_same( const NanoTexMemo *m, u32 t )
+{
+    return m->valid && m->tmem_gen == nano_tmem_gen && m->cache_gen == nano_cache_gen && m->mode == gDP.textureMode &&
+        m->load_type == gDP.loadType && m->rw == gDP.texRect.width && m->rh == gDP.texRect.height && m->omh == gDP.otherMode.h &&
+        m->tile == gSP.textureTile[t] && m->load == gDP.loadTile && m->cur == cache.current[t] && m->cur &&
+        !memcmp(&m->tv, gSP.textureTile[t], sizeof(gDPTile)) && (!gDP.loadTile || !memcmp(&m->lv, gDP.loadTile, sizeof(gDPTile)));
+}
+#define NANO_CACHE_CHANGED() (++nano_cache_gen)
+#else
+#define NANO_CACHE_CHANGED() ((void)0)
+#endif
 static void nano_unbound( CachedTexture *texture )   /* it is being deleted */
 {
+    NANO_CACHE_CHANGED();
     for (int u = 0; u < 2; ++u) if (nano_bound[u] == texture) TextureCache_Forget(u);
 }
 #define NANO_INDEX_BITS 10
@@ -441,6 +489,9 @@ void TextureCache_Init()
     u32 dummyTexture[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
     isTexCacheInit = 1;
+#if defined NANO_GL && N64_TEX_MEMO
+    NANO_CACHE_CHANGED(); nano_memo[0].valid = nano_memo[1].valid = 0;
+#endif
     cache.current[0] = NULL;
     cache.current[1] = NULL;
     cache.top = NULL;
@@ -1331,6 +1382,11 @@ void TextureCache_Update( u32 t )
         return;
     }
 
+#if defined NANO_GL && N64_TEX_MEMO
+    NanoTexMemo *memo = t < 2 ? &nano_memo[t] : NULL;
+    if (memo && nano_memo_same(memo, t)) { cache.hits++; ++nano_tex_memo_skips; return; }
+    if (memo) memo->valid = 0;
+#endif
     TextureFormat texFormat;
     __texture_format(gSP.textureTile[t]->size, gSP.textureTile[t]->format, &texFormat);
 
@@ -1431,6 +1487,9 @@ void TextureCache_Update( u32 t )
     if (_texture_compare(t, cache.current[t], crc, width, height, clampWidth, clampHeight))
     {
         cache.hits++;
+#if defined NANO_GL && N64_TEX_MEMO
+        if (memo) { nano_memo_fill(memo, t); memo->valid = 1; }   /* the tile as adjusted above */
+#endif
         return;
     }
 

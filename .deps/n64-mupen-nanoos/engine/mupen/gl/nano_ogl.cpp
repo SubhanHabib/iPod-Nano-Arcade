@@ -36,6 +36,7 @@ extern uint32_t (*n64_usec)(void);
 extern uint32_t n64_us_rdp;
 extern unsigned n64_pictures;
 extern uint16_t *n64_picture;
+extern uint8_t n64_picture_cm, n64_picture_cm_ok;
 extern unsigned n64_ram_bytes;
 extern uintptr_t n64_gpu_alias;
 }
@@ -87,7 +88,17 @@ void Config_LoadRomConfig(unsigned char *header)
 }
 
 /* ---------------- GL objects and a small state cache ---------------- */
-enum { P_C, P_TC, P_TRGB, P_TA, P_N };
+#ifndef N64_GPU_COMBINE
+#define N64_GPU_COMBINE 0
+#endif
+/* N64_GPU_COMBINE: two more programs for combiners whose fold k*T + c has both a texture and a
+ * constant part in RGB (the CPU fold approximates those). The MBX's combiner stage reads one
+ * vertex colour P and the texture T (X1*Y1 + X2*Y2, alpha-replicate on Y), so with one colour
+ * varying it is exact when one of k or c is grey (the same in r, g, b):
+ *   P_TG  rgb = T.rgb * P.rgb + P.aaa   (k in P.rgb, grey c in P.a)
+ *   P_TK  rgb = T.rgb * P.aaa + P.rgb   (grey k in P.a, c in P.rgb)
+ * and the alpha is T.a (alpha k 1, c 0, or alpha unused). Everything else keeps the fold. */
+enum { P_C, P_TC, P_TRGB, P_TA, P_TG, P_TK, P_N };
 static GLuint prog[P_N];
 static int prog_ok[P_N];
 static GLint prog_sampler[P_N], prog_unit[P_N];   /* uTex location and the unit it is set to */
@@ -97,7 +108,19 @@ static EGLSurface sfc;
 static EGLContext ctx;
 static void *npot_scratch;
 
+#ifndef N64_FOLD_MEMO
+#define N64_FOLD_MEMO 1   /* fold_n keeps its per-draw input table while prim/env/lod are unchanged */
+#endif
+#ifndef N64_NV_NATIVE
+#define N64_NV_NATIVE 0
+#endif
+#if N64_NV_NATIVE
+/* the runtime's native vertex word order (position, colour, UV0): with GL2_INTERLEAVED_COPY
+ * the runtime copies 7 words a vertex instead of converting each component */
+struct NV { float x, y, z, w; uint8_t c[4]; float u, v; };   /* 28 bytes */
+#else
 struct NV { float x, y, z, w, u, v; uint8_t c[4]; };   /* 28 bytes */
+#endif
 static NV nv[VERTBUFF_SIZE + 4];
 static GLubyte nidx[ELEMBUFF_SIZE];
 static uint16_t stamp[VERTBUFF_SIZE];
@@ -124,6 +147,11 @@ unsigned nano_gl_frames, nano_gl_draws, nano_gl_tris, nano_gl_soft;
  * [2] max tris in a frame, [3] near-crossing total, [4] non-finite vertices, [5] max draws in a frame,
  * [6..7] this frame's near / w counts (the app resets 0..5 after each report) */
 extern "C" { unsigned nano_gl_geo[10]; }
+/* combiner diag (draws): [0] untextured [1] textured, exact fold [2] rgb mixed k*T+c [3] alpha mixed
+ * [4] rgb mixed with c grey [5] rgb mixed with k grey [6] rgb reads texel alpha (taken as 1) [7] 2-cycle
+ * [8] drawn exactly by P_TG/P_TK (N64_GPU_COMBINE) [9] bit per program with a native combiner plan */
+extern "C" { unsigned nano_gl_cmb[10]; }
+#define nano_gl_cmb_native nano_gl_cmb[9]
 static unsigned geo_tris;
 static unsigned last_key[10]; static int last_kind;   /* merge diag: 1 after a triangle draw, 0 after anything else */
 /* start-up check: clear readback, qbuf(0)[0], lcd_back[0], EGL frames/soft/fault, last rc/site, GL error */
@@ -141,6 +169,7 @@ static unsigned good_frames;
 extern "C" { unsigned nano_gl_failtm[4]; void (*n64_mbx_timings)(uint32_t out[12]); }
 extern "C" uint32_t gl2_egl_recoveries(void);
 unsigned nano_gl_us_state, nano_gl_us_draw, nano_gl_tex_loads, nano_gl_us_wait, nano_gl_us_copy;
+unsigned nano_gl_us_vtx, nano_gl_us_fold;   /* triangle draws: vertex gather/clip, fold+program+state calls (Debug line 3 vx/fd) */
 unsigned nano_gl_tex_switch, nano_gl_tex_calls;   /* texture switches, and the bind/parameter GL calls they made */
 unsigned nano_gl_us_tu, nano_gl_us_up;   /* in the state time: TextureCache_Update, and its glTexImage2D calls */
 unsigned nano_gl_wait_max;   /* longest frame-end wait (us); the app resets it each second */
@@ -189,6 +218,20 @@ static void set_arrays(const NV *v)
     glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(NV), &v->u);
     gs.arr = v;
 }
+/* N64_KEEP_ARRAYS: glVertexAttribPointer only records the pointer (the runtime reads client
+ * arrays at the draw), so the three calls are skipped while the array stays the same.
+ * 0 = re-set them before every draw (as before). */
+#if N64_CLIENT_ASYNC
+extern "C" uint32_t gl2_client_async_on;   /* gl2api.c GL2_CLIENT_ASYNC */
+#endif
+#ifndef N64_KEEP_ARRAYS
+#define N64_KEEP_ARRAYS 1
+#endif
+#if N64_KEEP_ARRAYS
+#define ARR_FORGET() ((void)0)
+#else
+#define ARR_FORGET() (gs.arr = 0)
+#endif
 static void gs_forget(void)
 {
     gs.prog = gs.blend = gs.sf = gs.df = gs.dtest = gs.dfunc = gs.dmask = gs.cull = gs.cullmode = -1;
@@ -329,6 +372,7 @@ static inline uint8_t u8c(float f)
 /* Fold n vertex colours (shade: 4 floats each, stride in floats) into out[].c
  * and pick the program. Returns the program index. */
 static float fk[VERTBUFF_SIZE + 4][4], fc[VERTBUFF_SIZE + 4][4];
+static int tri_blend, tri_sf, tri_df, tri_dtest, tri_dfunc, tri_dmask, tri_cull, tri_cullmode, tri_skip;
 /* fold() for n vertices into fk/fc, same arithmetic: the inputs that do not depend on the
  * vertex are looked up once per draw instead of through in_rgb/in_a's switches (up to 32
  * calls a vertex), and a vertex whose shade equals the one before reuses its result. */
@@ -336,10 +380,22 @@ static void fold_n(const float *shade, int stride, int n)
 {
     static const float zero4[4] = { 0, 0, 0, 0 };
     static const LF zero3[3] = { { 0, 0 }, { 0, 0 }, { 0, 0 } };
+#if N64_FOLD_MEMO
+    /* The table only depends on prim/env/lod (the shade and combined entries are rewritten
+     * below before each use), so it is rebuilt only when those change. */
+    static LF R[ZERO + 1][3], A[ZERO + 1];
+    static float key[9]; static int key_ok;
+    const float now[9] = { prim_c[0], prim_c[1], prim_c[2], prim_c[3], env_c[0], env_c[1], env_c[2], env_c[3], prim_lod };
+    if (!key_ok || memcmp(key, now, sizeof now)) {
+        memcpy(key, now, sizeof now); key_ok = 1;
+#else
     LF R[ZERO + 1][3], A[ZERO + 1];
+    {
+#endif
     for (int s = 0; s <= ZERO; ++s) {
         for (int ch = 0; ch < 3; ++ch) R[s][ch] = in_rgb((u8)s, ch, zero4, zero3, zero3[0]);
         A[s] = in_a((u8)s, zero4, zero3[0]);
+    }
     }
     const float *prev = 0;
     for (int i = 0; i < n; ++i) {
@@ -381,6 +437,60 @@ static int fold_all(const float *shade, int stride, int n, NV *out, int textured
         if (fabsf(fc[i][3]) > cm_a) cm_a = fabsf(fc[i][3]);
     }
     const float eps = 1.0f / 512.0f;
+    if (!textured) ++nano_gl_cmb[0];
+    else {
+        int mr = km_rgb > eps && cm_rgb > eps, ma = km_a > eps && cm_a > eps, cg = 1, kg = 1;
+#if N64_GPU_COMBINE && !defined N64_EMU_PROF
+        /* device builds: the grey-test counters (cmb 4/5) are skipped, the GPU_COMBINE pass below decides */
+        if (0)
+#else
+        if (mr)
+#endif
+        for (int i = 0; i < n; ++i) {
+            if (fabsf(fc[i][0] - fc[i][1]) > eps || fabsf(fc[i][0] - fc[i][2]) > eps) cg = 0;
+            if (fabsf(fk[i][0] - fk[i][1]) > eps || fabsf(fk[i][0] - fk[i][2]) > eps) kg = 0;
+        }
+        if (!mr && !ma) ++nano_gl_cmb[1];
+        if (mr) { ++nano_gl_cmb[2]; nano_gl_cmb[4] += (unsigned)cg; nano_gl_cmb[5] += (unsigned)kg; }
+        if (ma) ++nano_gl_cmb[3];
+#if !N64_GPU_COMBINE
+        if (dec_cycles == 2) ++nano_gl_cmb[7];
+#endif
+        int ta_rgb = 0;
+        for (int i = 0; i < dec_cycles * 2; i += 2)
+            for (int j = 0; j < 4; ++j) ta_rgb |= dec[i][j] == TEXEL0_ALPHA || dec[i][j] == TEXEL1_ALPHA;
+#if !N64_GPU_COMBINE
+        nano_gl_cmb[6] += (unsigned)ta_rgb;
+#else
+        (void)ta_rgb;
+#endif
+    }
+#if N64_GPU_COMBINE
+    /* mixed rgb with a grey k or c, both in range, alpha T.a or unused: exact on the GPU */
+    if (textured && km_rgb > eps && cm_rgb > eps && (prog_ok[P_TG] || prog_ok[P_TK])) {
+        int cg = 1, kg = 1, rng = 1, alp = 1;
+        for (int i = 0; i < n; ++i) {
+            for (int ch = 0; ch < 3; ++ch)
+                if (fk[i][ch] < -eps || fk[i][ch] > 1.0f + eps || fc[i][ch] < -eps || fc[i][ch] > 1.0f + eps) rng = 0;
+            if (fabsf(fc[i][0] - fc[i][1]) > eps || fabsf(fc[i][0] - fc[i][2]) > eps) cg = 0;
+            if (fabsf(fk[i][0] - fk[i][1]) > eps || fabsf(fk[i][0] - fk[i][2]) > eps) kg = 0;
+            if (tri_blend && (fabsf(fk[i][3] - 1.0f) > eps || fabsf(fc[i][3]) > eps)) alp = 0;
+        }
+        /* diag (replaces the texel-alpha/2-cycle counts): grey draws refused for range, for alpha */
+        if (cg || kg) { nano_gl_cmb[6] += (unsigned)!rng; nano_gl_cmb[7] += (unsigned)(rng && !alp); }
+        int ok = rng && alp;
+        int p = !ok ? -1 : cg && prog_ok[P_TG] ? P_TG : kg && prog_ok[P_TK] ? P_TK : -1;
+        if (p >= 0) {
+            for (int i = 0; i < n; ++i) {
+                uint8_t *c = out[i].c;
+                if (p == P_TG) { for (int ch = 0; ch < 3; ++ch) c[ch] = u8c(fk[i][ch]); c[3] = u8c(fc[i][0]); }
+                else { for (int ch = 0; ch < 3; ++ch) c[ch] = u8c(fc[i][ch]); c[3] = u8c(fk[i][0]); }
+            }
+            ++nano_gl_cmb[8];
+            return p;
+        }
+    }
+#endif
     /* rgb: 0 constant, 1 texture; mixed: the texture times (k + c) when the texture dominates */
     int trgb = textured && km_rgb > eps && km_rgb * 2.0f >= cm_rgb;
     int ta = textured && km_a > eps && km_a * 2.0f >= cm_a;
@@ -398,7 +508,6 @@ static int fold_all(const float *shade, int stride, int n, NV *out, int textured
 }
 
 /* ---------------- render state from gDP / gSP ---------------- */
-static int tri_blend, tri_sf, tri_df, tri_dtest, tri_dfunc, tri_dmask, tri_cull, tri_cullmode, tri_skip;
 
 static void blend_mode(void)
 {
@@ -466,15 +575,50 @@ void OGL_UpdateScale()
     OGL.scaleX = (float)config.framebuffer.width / (float)VI.width;
     OGL.scaleY = (float)config.framebuffer.height / (float)VI.height;
 }
-static void tri_viewport(void)
+static void tri_viewport_calc(int *v)
 {
     int x = config.framebuffer.xpos + (int)(gSP.viewport.x * OGL.scaleX);
     int y = config.framebuffer.ypos + (int)((VI.height - (gSP.viewport.y + gSP.viewport.height)) * OGL.scaleY);
     int w = (int)(gSP.viewport.width * OGL.scaleX);
     int h = (int)(gSP.viewport.height * OGL.scaleY);
     if (w <= 0 || h <= 0) { x = config.framebuffer.xpos; y = config.framebuffer.ypos; w = config.framebuffer.width; h = config.framebuffer.height; }
-    set_viewport(x, y, w, h);
+    v[0] = x; v[1] = y; v[2] = w; v[3] = h;
 }
+static void tri_viewport(void)
+{
+    int v[4]; tri_viewport_calc(v);
+    set_viewport(v[0], v[1], v[2], v[3]);
+}
+/* N64_MERGE_DRAWS: a triangle draw whose GL state (program, texture unit, viewport, cull,
+ * depth, blend) equals the previous triangle draw's is appended to it, and the GL draw is
+ * issued only when the state changes or anything else touches GL: every texture call in
+ * Textures.cpp (gl_merge_flush hook), rectangles, clears and the frame end flush first.
+ * Exact: the same triangles in the same order under the same state. 0 = one GL draw each. */
+#ifndef N64_MERGE_DRAWS
+#define N64_MERGE_DRAWS 0
+#endif
+#if N64_MERGE_DRAWS
+static NV mnv[256];
+static GLubyte midx[ELEMBUFF_SIZE];
+static int mn, mni, mkey[14];
+static uint32_t merge_us;   /* time in held-back draws issued from inside st/tu: counted in dr only */
+#define MERGE_US merge_us
+extern "C" unsigned nano_gl_merged;
+unsigned nano_gl_merged;   /* triangle draws appended to the previous one */
+extern "C" void nano_gl_merge_flush(void)
+{
+    if (!mni) return;
+    uint32_t td = n64_usec();
+    glDrawElements(GL_TRIANGLES, mni, GL_UNSIGNED_BYTE, midx);
+    td = n64_usec() - td; nano_gl_us_draw += td; merge_us += td;
+    ++frame_draws; ++nano_gl_draws; nano_gl_tris += (unsigned)mni / 3u;
+    mn = mni = 0;
+}
+#define MERGE_FLUSH() nano_gl_merge_flush()
+#else
+#define MERGE_FLUSH() ((void)0)
+#define MERGE_US 0u
+#endif
 
 void OGL_UpdateStates()
 {
@@ -487,7 +631,7 @@ void OGL_UpdateStates()
     } else { tri_dfunc = GL_ALWAYS; tri_dmask = 0; }
     if (gDP.changed & (CHANGED_RENDERMODE | CHANGED_CYCLETYPE)) blend_mode();
     if (((gSP.changed & CHANGED_TEXTURE) || (gDP.changed & (CHANGED_TILE | CHANGED_TMEM))) && tex_tile >= 0) {
-        uint32_t t0 = n64_usec(); TextureCache_Update(tex_tile); nano_gl_us_tu += n64_usec() - t0;
+        uint32_t t0 = n64_usec(), m0 = MERGE_US; TextureCache_Update(tex_tile); nano_gl_us_tu += n64_usec() - t0 - (MERGE_US - m0);
     }
     gDP.changed &= CHANGED_TILE | CHANGED_TMEM;
     gSP.changed &= CHANGED_TEXTURE | CHANGED_MATRIX;
@@ -546,9 +690,10 @@ void OGL_DrawTriangles()
     if (OGL.triangles.num == 0) return;
     if (!gl_ready) { OGL.triangles.num = 0; __indexmap_clear(); return; }
     uint32_t t0 = n64_usec();
-    if (gSP.changed || gDP.changed) { uint32_t ts = n64_usec(); OGL_UpdateStates(); nano_gl_us_state += n64_usec() - ts; }
+    if (gSP.changed || gDP.changed) { uint32_t ts = n64_usec(), m0 = MERGE_US; OGL_UpdateStates(); nano_gl_us_state += n64_usec() - ts - (MERGE_US - m0); }
     if (tri_skip) goto done;
     {
+        uint32_t tv = n64_usec();
         colours_now();
         int textured = textured_now();
         CachedTexture *ct = textured ? cache.current[tex_tile] : 0;
@@ -622,12 +767,32 @@ void OGL_DrawTriangles()
             ++nano_gl_geo[8];
         }
 #endif
+        {   uint32_t tf = n64_usec(); nano_gl_us_vtx += tf - tv; tv = tf; }
         if (ni) {
             if (textured) ++nano_gl_probe[5];
             int p = fold_all(&shade[0][0], 4, n, nv, textured);
+#if N64_MERGE_DRAWS
+            int key[14] = { p, tex_tile, 0, 0, 0, 0, tri_cull, tri_cullmode, tri_dtest, tri_dfunc, tri_dmask, tri_blend, tri_sf, tri_df };
+            tri_viewport_calc(&key[2]);
+            if (mni && mn + n <= 256 && mni + ni <= ELEMBUFF_SIZE && !memcmp(key, mkey, sizeof key)) {
+                memcpy(&mnv[mn], nv, (size_t)n * sizeof(NV));
+                for (int k = 0; k < ni; ++k) midx[mni + k] = (GLubyte)(nidx[k] + mn);
+                mn += n; mni += ni; ++nano_gl_merged;
+                nano_gl_us_fold += n64_usec() - tv;
+                goto done;
+            }
+            { uint32_t m0 = merge_us; nano_gl_merge_flush(); tv += merge_us - m0; }   /* fd excludes the flushed draw */
+            memcpy(mkey, key, sizeof key);
+            memcpy(mnv, nv, (size_t)n * sizeof(NV)); memcpy(midx, nidx, (size_t)ni);
+            mn = n; mni = ni;
             use_prog(p, tex_tile);
-            set_arrays(nv); gs.arr = 0;   /* client arrays are re-read each draw */
+            set_arrays(mnv);
+            set_viewport(key[2], key[3], key[4], key[5]);
+#else
+            use_prog(p, tex_tile);
+            set_arrays(nv); ARR_FORGET();
             tri_viewport();
+#endif
             set_cull(tri_cull, tri_cullmode);
             set_depth(tri_dtest, tri_dfunc, tri_dmask);
             set_blend(tri_blend, tri_sf, tri_df);
@@ -638,9 +803,14 @@ void OGL_DrawTriangles()
                 memcpy(last_key, key, sizeof key); last_kind = 1;
             }
             uint32_t td = n64_usec();
+            nano_gl_us_fold += td - tv;
+#if !N64_MERGE_DRAWS
             glDrawElements(GL_TRIANGLES, ni, GL_UNSIGNED_BYTE, nidx);
             nano_gl_us_draw += n64_usec() - td;
             ++frame_draws; ++nano_gl_draws; nano_gl_tris += (unsigned)ni / 3u;
+#else
+            (void)td;
+#endif
         }
     }
 done:
@@ -672,6 +842,7 @@ static NV rv[4];
 
 void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
 {
+    MERGE_FLUSH();
     if (OGL.renderingToTexture && config.ignoreOffscreenRendering) return;
     if (!gl_ready) return;
     uint32_t t0 = n64_usec();
@@ -691,7 +862,7 @@ void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
         use_prog(P_C, 0);
     }
     for (int i = 0; i < 4; ++i) rv[i].u = rv[i].v = 0;
-    set_arrays(rv); gs.arr = 0;
+    set_arrays(rv); ARR_FORGET();
     rect_state(tri_dtest && gDP.otherMode.cycleType <= G_CYC_2CYCLE);
     last_kind = 0; glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     ++frame_draws; ++nano_gl_draws;
@@ -700,6 +871,7 @@ void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
 
 void OGL_DrawTexturedRect(float ulx, float uly, float lrx, float lry, float uls, float ult, float lrs, float lrt, bool flip)
 {
+    MERGE_FLUSH();
     if (OGL.renderingToTexture && config.ignoreOffscreenRendering) return;
     if (!gl_ready) return;
     uint32_t t0 = n64_usec();
@@ -734,7 +906,7 @@ void OGL_DrawTexturedRect(float ulx, float uly, float lrx, float lry, float uls,
     static const float black[4 * 4] = { 0 };
     int p = fold_all(black, 4, 4, rv, textured);
     use_prog(p, tex_tile);
-    set_arrays(rv); gs.arr = 0;
+    set_arrays(rv); ARR_FORGET();
     rect_state(tri_dtest && gDP.otherMode.cycleType <= G_CYC_2CYCLE);
     last_kind = 0; glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     ++frame_draws; ++nano_gl_draws;
@@ -744,6 +916,7 @@ void OGL_DrawTexturedRect(float ulx, float uly, float lrx, float lry, float uls,
 /* glClear works only before the first draw of a GL frame; later clears are drawn */
 void OGL_ClearDepthBuffer()
 {
+    MERGE_FLUSH();
     if (OGL.renderingToTexture && config.ignoreOffscreenRendering) return;
     if (!gl_ready) return;
     if (!frame_draws) {
@@ -756,7 +929,7 @@ void OGL_ClearDepthBuffer()
     rect_xy(rv, 0, 0, (float)VI.width, (float)VI.height, 1.0f);
     for (int i = 0; i < 4; ++i) { memset(rv[i].c, 0, 4); rv[i].u = rv[i].v = 0; }
     use_prog(P_C, 0);
-    set_arrays(rv); gs.arr = 0;
+    set_arrays(rv); ARR_FORGET();
     set_viewport(config.framebuffer.xpos, config.framebuffer.ypos, config.framebuffer.width, config.framebuffer.height);
     set_cull(0, 0);
     set_depth(1, GL_ALWAYS, 1);
@@ -767,6 +940,7 @@ void OGL_ClearDepthBuffer()
 
 void OGL_ClearColorBuffer(float *color)
 {
+    MERGE_FLUSH();
     if (OGL.renderingToTexture && config.ignoreOffscreenRendering) return;
     if (!gl_ready) return;
     if (!frame_draws) {
@@ -778,7 +952,7 @@ void OGL_ClearColorBuffer(float *color)
     uint8_t c[4] = { u8c(color[0]), u8c(color[1]), u8c(color[2]), 255 };
     for (int i = 0; i < 4; ++i) { memcpy(rv[i].c, c, 4); rv[i].u = rv[i].v = 0; }
     use_prog(P_C, 0);
-    set_arrays(rv); gs.arr = 0;
+    set_arrays(rv); ARR_FORGET();
     set_viewport(config.framebuffer.xpos, config.framebuffer.ypos, config.framebuffer.width, config.framebuffer.height);
     set_cull(0, 0);
     set_depth(0, GL_ALWAYS, 0);
@@ -796,6 +970,12 @@ static uint8_t row_rgba[320 * 4];
 #ifndef N64_MK64_FIX
 #define N64_MK64_FIX 0
 #endif
+#ifndef N64_PIC_COLS
+#define N64_PIC_COLS 0
+#endif
+#ifndef N64_COPY_PLD
+#define N64_COPY_PLD 1   /* frame copy-out: preload the cached alias ahead of the reads */
+#endif
 static GLuint sweep_tex;   /* see OGL_SwapBuffers */
 static unsigned alias_rec0;   /* recoveries when the alias readback started */
 /* invalidate D-cache lines of a cached alias range (32-byte lines; read-only use, so no dirty data is lost) */
@@ -808,6 +988,7 @@ static void dcache_drop(const void *p, uintptr_t bytes)
 /* End the GL frame (synchronously) and copy it into the app's picture */
 void OGL_SwapBuffers()
 {
+    MERGE_FLUSH();
     if (!gl_ready || !frame_draws) return;
     if (nano_gl_geo[6] > nano_gl_geo[0]) nano_gl_geo[0] = nano_gl_geo[6];
     if (nano_gl_geo[7] > nano_gl_geo[1]) nano_gl_geo[1] = nano_gl_geo[7];
@@ -827,6 +1008,14 @@ void OGL_SwapBuffers()
     int read_bad = rerr != GL_NO_ERROR;
     if (read_bad) { if (!nano_gl_bad[0]++) nano_gl_bad[1] = nano_gl_frames; nano_gl_bad[2] = ((unsigned)VI.width << 16) | (VI.height & 0xffffu); nano_gl_bad[6] = ((unsigned)gs.vp[2] << 16) | (gs.vp[3] & 0xffffu); }
     nano_gl_bad[3] = gl2_egl_recoveries(); nano_gl_bad[4] = (unsigned)gl2_egl_last_rc; nano_gl_bad[5] = (unsigned)gl2_egl_last_site;
+#if N64_CLIENT_ASYNC
+    {   /* the queued (asynchronous) triangle draws are turned off for the session after 2 GPU
+         * recoveries while they are on: synchronous submission is the proven path */
+        static uint32_t r0, r0_ok;
+        if (!r0_ok) { r0 = gl2_egl_recoveries(); r0_ok = 1; }
+        if (gl2_client_async_on && gl2_egl_recoveries() - r0 >= 2u) gl2_client_async_on = 0;
+    }
+#endif
 #ifdef N64_GL_FAILTEST
     if (nano_gl_frames >= N64_GL_FAILTEST) nano_gl_failed = 3;
 #endif
@@ -866,8 +1055,28 @@ void OGL_SwapBuffers()
         if (nano_gl_alias[0] == 0u) { nano_gl_alias[0] = !N64_ALIAS_READBACK ? 5u : n64_gpu_alias ? 1u : 3u; alias_rec0 = gl2_egl_recoveries(); }
         if (nano_gl_alias[0] == 1u && gl2_egl_recoveries() - alias_rec0 >= 2u) nano_gl_alias[0] = 4u;
         int alias = nano_gl_alias[0] == 1u && t >= 0x08a00000u && t + bytes <= 0x0a000000u;
+        /* N64_PIC_COLS, landscape: keep the target's own order (column x, row 239 - y), so
+         * the copy is one straight run, two pixels per store, and so is the app's blit */
+        const int cm = N64_PIC_COLS && n64_picture_cm_ok;
+        n64_picture_cm = (uint8_t)cm;
         for (int pass = 0; pass < 2; ++pass) {
             src = direct_target;
+            if (cm) {
+                if (alias) { src = (const uint32_t *)(t + n64_gpu_alias); dcache_drop(src, bytes); }
+                uint32_t *d = (uint32_t *)n64_picture;
+#if N64_COPY_PLD
+                if (alias)   /* cached alias: preload 8 lines (256 bytes) ahead, one per 32-byte line */
+                    for (unsigned i = 0; i < 320u * 240u / 2u; i += 4u, src += 8) {
+                        if (i + 32u < 320u * 240u / 2u) __builtin_prefetch(src + 64);   /* never past the frame: the drop after covers only it */
+                        d[i] = to565(src[0]) | (uint32_t)to565(src[1]) << 16; d[i + 1] = to565(src[2]) | (uint32_t)to565(src[3]) << 16;
+                        d[i + 2] = to565(src[4]) | (uint32_t)to565(src[5]) << 16; d[i + 3] = to565(src[6]) | (uint32_t)to565(src[7]) << 16;
+                    }
+                else
+#endif
+                for (unsigned i = 0; i < 320u * 240u / 2u; ++i, src += 2) d[i] = to565(src[0]) | (uint32_t)to565(src[1]) << 16;
+                if (!alias) break;
+                src = (const uint32_t *)(t + n64_gpu_alias);
+            } else
             if (!alias) {   /* uncached, as in 2647e4f0 */
                 for (unsigned x = 0; x < 320; ++x) {
                     const uint32_t *s = direct_target + x * 240;
@@ -876,6 +1085,7 @@ void OGL_SwapBuffers()
                 }
                 break;
             }
+            else {
             src = (const uint32_t *)(t + n64_gpu_alias); dcache_drop(src, bytes);
             /* 16 columns at a time: 16 sequential source streams, one destination line per row */
             for (unsigned x0 = 0; x0 < 320; x0 += 16) {
@@ -883,6 +1093,7 @@ void OGL_SwapBuffers()
                 uint16_t *d = n64_picture + 239 * 320 + x0;
                 for (unsigned y = 0; y < 240; ++y, d -= 320)
                     for (unsigned k = 0; k < 16; ++k) d[k] = to565(s[k * 240 + y]);
+            }
             }
             int miss = 0;
             for (unsigned i = 0; i < 8u; ++i) {
@@ -895,7 +1106,7 @@ void OGL_SwapBuffers()
             alias = 0;   /* copy this frame again, uncached */
         }
     } else {
-        ++nano_gl_soft;
+        ++nano_gl_soft; n64_picture_cm = 0;
         for (unsigned y = 0; y < 240; ++y) {
             glReadPixels(0, (GLint)y, 320, 1, GL_RGBA, GL_UNSIGNED_BYTE, row_rgba);
             uint16_t *d = n64_picture + (239 - y) * 320;
@@ -978,6 +1189,27 @@ static const char fs_ta[] =
     "    gl_FragColor = vec4(vColor.rgb, t.a * vColor.a);\n"
     "}\n";
 
+static int shader_native;
+#if N64_GPU_COMBINE
+static const char fs_tg[] =
+    "precision mediump float;\n"
+    "uniform sampler2D uTex;\n"
+    "varying vec4 vColor;\n"
+    "varying vec2 vTexCoord;\n"
+    "void main(void) {\n"
+    "    vec4 t = texture2D(uTex, vTexCoord);\n"
+    "    gl_FragColor = vec4(t.rgb * vColor.rgb + vColor.aaa, t.a);\n"
+    "}\n";
+static const char fs_tk[] =
+    "precision mediump float;\n"
+    "uniform sampler2D uTex;\n"
+    "varying vec4 vColor;\n"
+    "varying vec2 vTexCoord;\n"
+    "void main(void) {\n"
+    "    vec4 t = texture2D(uTex, vTexCoord);\n"
+    "    gl_FragColor = vec4(t.rgb * vColor.aaa + vColor.rgb, t.a);\n"
+    "}\n";
+#endif
 static GLuint shader(GLenum type, const char *src)
 {
     GLuint s = glCreateShader(type);
@@ -987,6 +1219,12 @@ static GLuint shader(GLenum type, const char *src)
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) { glDeleteShader(s); return 0; }
+#if N64_GPU_COMBINE
+    {   /* diag: which programs compiled to a native combiner plan (bit per program) */
+        char log[80]; log[0] = 0; glGetShaderInfoLog(s, sizeof log, NULL, log);
+        shader_native = log[0] && !strncmp(log, "compiled:native", 15);
+    }
+#endif
     return s;
 }
 static int make_prog(int idx, GLuint vs, const char *fs_src)
@@ -1009,6 +1247,9 @@ static int make_prog(int idx, GLuint vs, const char *fs_src)
     if (loc >= 0) glUniform1i(loc, 0);
     prog_sampler[idx] = loc; prog_unit[idx] = 0;
     prog[idx] = p; prog_ok[idx] = 1;
+#if N64_GPU_COMBINE
+    if (shader_native) nano_gl_cmb_native |= 1u << idx;
+#endif
     return 1;
 }
 
@@ -1079,10 +1320,18 @@ extern "C" int nano_gl_open(u8 *rdram, u8 *dmem, u8 *imem, u32 **regs, u8 *heade
     GLuint vs = shader(GL_VERTEX_SHADER, vs_src);
     if (!vs) return -10;
     memset(prog_ok, 0, sizeof prog_ok);
+#if N64_GPU_COMBINE
+    nano_gl_cmb_native = 0;
+#endif
     if (!make_prog(P_C, vs, fs_c)) return -11;
     if (!make_prog(P_TC, vs, fs_tc)) return -12;
     make_prog(P_TRGB, vs, fs_trgb);
     make_prog(P_TA, vs, fs_ta);
+#if N64_GPU_COMBINE
+    /* only with a native plan: a software-only shader would be far slower than the fold */
+    if (make_prog(P_TG, vs, fs_tg) && !(nano_gl_cmb_native & (1u << P_TG))) prog_ok[P_TG] = 0;
+    if (make_prog(P_TK, vs, fs_tk) && !(nano_gl_cmb_native & (1u << P_TK))) prog_ok[P_TK] = 0;
+#endif
     gs_forget();
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
@@ -1124,14 +1373,17 @@ extern "C" int nano_gl_open(u8 *rdram, u8 *dmem, u8 *imem, u32 **regs, u8 *heade
 /* one graphics task (HLE) */
 extern "C" void nano_gl_dlist(void)
 {
+    MERGE_FLUSH();
     OGL.frame_dl++;
     RSP_ProcessDList();
+    MERGE_FLUSH();
     OGL.mustRenderDlist = true;
 }
 
 /* a VI: show the frame the display lists drew since the last one */
 extern "C" void nano_gl_vi(void)
 {
+    MERGE_FLUSH();
     if (OGL.frame_prevdl == OGL.frame_dl) return;
     OGL.frame_prevdl = OGL.frame_dl;
     if (OGL.frame_dl > 0) OGL.frame_vsync++;

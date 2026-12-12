@@ -14,6 +14,12 @@
 #include "DepthBuffer.h"
 #include "VI.h"
 #include "Config.h"
+#ifdef NANO_GL
+extern "C" { unsigned nano_tmem_gen; }   /* bumped by every TMEM load: the texture cache's repeat check */
+#define NANO_TMEM_LOADED() (++nano_tmem_gen)
+#else
+#define NANO_TMEM_LOADED() ((void)0)
+#endif
 
 
 //thank rice_video for this:
@@ -637,7 +643,7 @@ void gDPLoadTile( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 
     gDP.textureMode = TEXTUREMODE_NORMAL;
     gDP.loadType = LOADTYPE_TILE;
-    gDP.changed |= CHANGED_TMEM;
+    gDP.changed |= CHANGED_TMEM; NANO_TMEM_LOADED();
 
 #ifdef DEBUG
         DebugMsg( DEBUG_HIGH | DEBUG_HANDLED | DEBUG_TEXTURE, "gDPLoadTile( %u, %i, %i, %i, %i );\n",
@@ -703,7 +709,7 @@ void gDPLoadBlock( u32 tile, u32 uls, u32 ult, u32 lrs, u32 dxt )
 
     gDP.textureMode = TEXTUREMODE_NORMAL;
     gDP.loadType = LOADTYPE_BLOCK;
-    gDP.changed |= CHANGED_TMEM;
+    gDP.changed |= CHANGED_TMEM; NANO_TMEM_LOADED();
 
 #ifdef DEBUG
     DebugMsg( DEBUG_HIGH | DEBUG_HANDLED | DEBUG_TEXTURE, "gDPLoadBlock( %u, %u, %u, %u, %u );\n",
@@ -744,7 +750,7 @@ void gDPLoadTLUT( u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt )
 
     gDP.paletteCRC256 = Hash_Calculate( 0xFFFFFFFF, gDP.paletteCRC16, 64 );
     
-    gDP.changed |= CHANGED_TMEM;
+    gDP.changed |= CHANGED_TMEM; NANO_TMEM_LOADED();
 
 #ifdef DEBUG
     DebugMsg( DEBUG_HIGH | DEBUG_HANDLED | DEBUG_TEXTURE, "gDPLoadTLUT( %u, %i, %i, %i, %i );\n",
