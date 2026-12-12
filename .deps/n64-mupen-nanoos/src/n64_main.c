@@ -293,18 +293,121 @@ static void tri(uint32_t *fb, int cx, int cy, int dir, uint32_t c) {   /* 0 up 1
             ap_dot(fb, cx + dx, cy + dy, c);
         }
 }
+#ifndef N64_PAD_RUNS
+#define N64_PAD_RUNS 0
+#endif
+#if N64_PAD_RUNS
+/* N64_PAD_RUNS (landscape): the stick is drawn from runs recorded once (its base and knob,
+ * the knob moved by an offset), and every translucent run reads its picture base as one
+ * straight stretch of the picture (column order), instead of the shape test and a base call
+ * per pixel. The same pixels as ap_shape / ap_replay. */
+#if N64_PIC_COLS && N64_BURST_BLIT && defined(__arm__)
+#define RUNS_BURST 1
+#else
+#define RUNS_BURST 0
+#endif
+static ap_run stick_runs[512];
+static int pad_old;   /* N64_PAD_CHECK: 1 = draw the previous way */
+static unsigned stick_base_n, stick_n, stick_ok;
+static int stick_sx, stick_sy;
+static void runs_draw(uint32_t *fb, const ap_run *r, const ap_run *e, int dx, int dy, unsigned keys) {
+    for (; r < e; ++r) {
+        uint32_t c = keys & r->key ? r->c_on : r->c_off;
+        int x = r->x + dx, yt = r->y + dy, n = r->len;
+        if ((unsigned)x >= AP_W) continue;
+        int i0 = yt > AP_H - 1 ? yt - (AP_H - 1) : 0, i1 = yt + 1 < n ? yt + 1 : n;
+        if (i0 >= i1) continue;
+        uint32_t *p = fb + x * AP_H + (AP_H - 1 - yt);
+        int in = (unsigned)(x - OX) < 320u;
+        if ((c >> 24) != 255u && !in) c = ap_blend(0xff000000u, c);
+#if RUNS_BURST
+        /* the LCD back buffer is Strongly-ordered: build the run, then store 4 words per STM */
+        uint32_t t[AP_H + 4];
+        if ((c >> 24) == 255u) for (int i = i0; i < i1; ++i) t[i] = c;
+#if N64_PIC_COLS
+        else if (n64_picture_cm) { const uint16_t *b = pad_src + (x - OX) * 240 + 239 - yt; for (int i = i0; i < i1; ++i) t[i] = ap_blend(rgb(b[i]), c); }
+#endif
+        else for (int i = i0; i < i1; ++i) t[i] = ap_blend(pad_base(x, yt - i), c);
+        uint32_t *o = p + i0; int i = i0;
+        for (; i + 4 <= i1; i += 4) st4(&o, t + i);
+        for (; i < i1; ++i) *o++ = t[i];
+#else
+        if ((c >> 24) == 255u) { for (int i = i0; i < i1; ++i) p[i] = c; continue; }
+#if N64_PIC_COLS
+        if (n64_picture_cm) {
+            const uint16_t *b = pad_src + (x - OX) * 240 + 239 - yt;
+            for (int i = i0; i < i1; ++i) p[i] = ap_blend(rgb(b[i]), c);
+            continue;
+        }
+#endif
+        for (int i = i0; i < i1; ++i) p[i] = ap_blend(pad_base(x, yt - i), c);
+#endif
+    }
+}
+static void stick_record(void) {
+    ap_rec = stick_runs; ap_rec_cap = 512; ap_rec_n = 0; ap_rec_full = false;
+    ap_shape(0, SX, SY, SR, SR, AP_FILL, false);
+    stick_base_n = ap_rec_n;
+    ap_shape_k(0, SX, SY, 17, 17, 0xb0c8c8c8u, AP_PRESSED, 1u, false);
+    stick_n = ap_rec_n; ap_rec = 0;
+    stick_ok = !ap_rec_full; stick_sx = SX; stick_sy = SY;
+}
+#endif
 static void draw_stick(uint32_t *fb) {   /* gk_controls calls this after the buttons */
     static const int cdir[4][3] = { {0, -22, 0}, {22, 0, 1}, {0, 22, 2}, {-22, 0, 3} };
     static const unsigned ckey[4] = { K_CU, K_CR, K_CD, K_CL };
     for (int i = 0; i < 4; ++i) tri(fb, CX + cdir[i][0], CY + cdir[i][1], cdir[i][2], held & ckey[i] ? AP_AQUA : 0xffffd23cu);
+#if N64_PAD_RUNS
+    if (!gk_portrait() && pad_old != 1) {
+        if (stick_sx != SX || stick_sy != SY || !stick_n) stick_record();
+        if (stick_ok) {
+            runs_draw(fb, stick_runs, stick_runs + stick_base_n, 0, 0, 0);
+            runs_draw(fb, stick_runs + stick_base_n, stick_runs + stick_n, stick_x * SFULL / 80, -(stick_y * SFULL / 80), (unsigned)!!stick_on);
+            return;
+        }
+    }
+#endif
     ap_shape(fb, SX, SY, SR, SR, AP_FILL, false);
     ap_shape(fb, SX + stick_x * SFULL / 80, SY - stick_y * SFULL / 80, 17, 17, stick_on ? AP_PRESSED : 0xb0c8c8c8u, false);
 }
+#ifdef N64_PAD_CHECK
+unsigned n64_pad_check[3];
+#endif
 static void draw_controls(uint32_t *fb) {
     pad_src = n64_picture;
     gk.draw_extra = draw_stick;
     gk.extra_key = (uint32_t)stick_on | (uint32_t)(stick_x & 0xff) << 1 | (uint32_t)(stick_y & 0xff) << 9;
     ap_pic_x0 = OX; ap_pic_x1 = OX + 320;   /* pad_base is black outside the picture */
+#ifdef N64_PAD_CHECK
+    /* emulator check: both ways over the same picture, count differing pixels (report "pad") */
+    static uint32_t *ca;
+    if (!ca) ca = malloc(432u * 240u * 4u);
+    if (ca && !gk_portrait() && !pad_old) {
+        memcpy(ca, fb, 432u * 240u * 4u);
+        int ox = stick_x, oy = stick_y, oo = stick_on; unsigned n = n64_pad_check[1];   /* sweep the knob (clipping included) */
+        stick_x = (int)(n % 17u) * 10 - 80; stick_y = (int)(n % 13u) * 13 - 78; stick_on = (int)(n & 1u);
+        pad_old = 1; draw_controls(ca);
+        unsigned m = 0; for (unsigned i = 0; i < 432u * 240u; ++i) m += ca[i] != fb[i];
+        n64_pad_check[2] += m;   /* pixels the controls changed */
+        pad_old = 2; draw_controls(fb); pad_old = 0;
+        stick_x = ox; stick_y = oy; stick_on = oo;
+        unsigned d = 0; for (unsigned i = 0; i < 432u * 240u; ++i) d += ca[i] != fb[i];
+        n64_pad_check[0] += d; ++n64_pad_check[1];
+        return;
+    }
+#endif
+#if N64_PAD_RUNS
+    if (pad_old == 1) { gk_controls(fb, held, pad_base); return; }
+    /* gk_controls' landscape replay, with runs_draw for the recorded buttons */
+    if (!gk_portrait() && gk_rec.valid && gk_rec.ok && !memcmp(&gk_rec.land, &gk.land, sizeof gk.land)) {
+        ap_use(&gk.land); ap_base_fn = pad_base;   /* draw_stick's ap_shape fallback */
+        runs_draw(fb, gk_runs, gk_runs + gk_rec.n_draw, 0, 0, held);
+        draw_stick(fb);
+        runs_draw(fb, gk_runs + gk_rec.n_draw, gk_runs + gk_rec.n, 0, 0, held);
+        ap_base_fn = 0;
+        return;
+    }
+#endif
     gk_controls(fb, held, pad_base);
 }
 #if N64_GL
@@ -707,6 +810,9 @@ int nano_example_main(const struct nanoos_api *api) {
             text(" tmemo "); word(nano_tex_memo_skips); word(nano_tmem_gen);
             {   extern unsigned nano_gl_fs[4];   /* display lists drawn, skipped (N64_FRAMESKIP), direct-out pictures, deferred frame ends */
                 text(" fs "); word(nano_gl_fs[0]); word(nano_gl_fs[1]); word(nano_gl_fs[2]); word(nano_gl_fs[3]); }
+#ifdef N64_PAD_CHECK
+            text(" pad "); word(n64_pad_check[0]); word(n64_pad_check[1]); word(n64_pad_check[2]);
+#endif
 #if N64_GL
             {   /* GL runtime packet headers (gl2api.c): words sent, part words, full headers, deltas */
                 extern uint32_t gl2_prof2[8], gl2_delta_headers;
