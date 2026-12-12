@@ -150,6 +150,7 @@ typedef struct {
 		boolean drc_no_thread;
 		boolean needs_interlace;
 		boolean drc_smc_strict;
+		boolean drc_gte_exact;
 	} hacks;
 } PcsxConfig;
 

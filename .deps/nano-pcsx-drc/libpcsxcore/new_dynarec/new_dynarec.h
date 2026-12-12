@@ -14,6 +14,9 @@
 // per-game: check every RAM store for self-modifying code, overriding
 // NDHACK_NO_SMC_CHECK and the "nobody runs code from the stack" shortcut
 #define NDHACK_SMC_STRICT       (1u << 9)
+// per-game: exact GTE results, overriding the NDHACK_GTE_UNNEEDED and
+// NDHACK_GTE_NO_FLAGS speed hacks
+#define NDHACK_GTE_EXACT        (1u << 10)
 
 struct ndrc_globals
 {

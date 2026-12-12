@@ -128,6 +128,17 @@ static const char * const drc_smc_strict_db[] =
  * (an A/B build, or a "smc" file beside the disc) */
 int ndrc_smc_strict_force;
 
+/* dynarec: compute every GTE result and flag (no gteregsunneeded/nogteflags
+ * speed hacks); Gran Turismo race start stays black with them (unconfirmed) */
+static const char * const drc_gte_exact_db[] =
+{
+	/* Gran Turismo (also Greatest Hits / Platinum, same serials), JP PlayStation the Best, PSone Books */
+	"SCUS94194", "SCES00984", "SCPS10045", "SCPS91128", "SCPS91301",
+};
+/* set by the host before the disc is checked (A/B builds):
+ * 0 = the list above, 1 = every game, -1 = no game */
+int ndrc_gte_exact_force;
+
 static const char * const needs_interlace_db[] =
 {
 	/* Worms Pinball */
@@ -157,6 +168,7 @@ hack_db[] =
 	HACK_ENTRY(drc_no_thread, drc_no_thread_db),
 	HACK_ENTRY(needs_interlace, needs_interlace_db),
 	HACK_ENTRY(drc_smc_strict, drc_smc_strict_db),
+	HACK_ENTRY(drc_gte_exact, drc_gte_exact_db),
 };
 
 static const struct
@@ -288,6 +300,12 @@ void Apply_Hacks_Cdrom(void)
 		ndrc_g.hacks_pergame |= NDHACK_SMC_STRICT;
 	if (ndrc_smc_strict_force)
 		SysPrintf("using hack: drc_smc_strict (forced)\n");
+	if (ndrc_gte_exact_force)
+		Config.hacks.drc_gte_exact = ndrc_gte_exact_force > 0;
+	if (Config.hacks.drc_gte_exact)
+		ndrc_g.hacks_pergame |= NDHACK_GTE_EXACT;
+	if (ndrc_gte_exact_force)
+		SysPrintf("drc_gte_exact forced %s\n", ndrc_gte_exact_force > 0 ? "on" : "off");
 	Config.cycle_multiplier_override = 0;
 
 	for (i = 0; i < ARRAY_SIZE(cycle_multiplier_overrides); i++)

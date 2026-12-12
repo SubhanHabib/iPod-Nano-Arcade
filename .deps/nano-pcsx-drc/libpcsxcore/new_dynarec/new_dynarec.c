@@ -360,7 +360,8 @@ struct compile_state
   uint64_t branch_unneeded_reg[MAXBLOCK];
 };
 
-  #define HACK_ENABLED(x) ((ndrc_g.hacks | ndrc_g.hacks_pergame) & (x))
+  #define HACK_ENABLED(x) ((ndrc_g.hacks | ndrc_g.hacks_pergame) & (x) \
+    & ~((ndrc_g.hacks_pergame & NDHACK_GTE_EXACT) ? (NDHACK_GTE_UNNEEDED | NDHACK_GTE_NO_FLAGS) : 0u))
 
   /* registers that may be allocated */
   /* 1-31 gpr */
@@ -6762,8 +6763,9 @@ void new_dynarec_clear_full(void)
   if (ndrc_g.cycle_multiplier_old != Config.cycle_multiplier
       || ndrc_g.hacks_old != (ndrc_g.hacks | ndrc_g.hacks_pergame))
   {
-    SysPrintf("ndrc config: mul=%d, ha=%x, pex=%d\n",
-      get_cycle_multiplier(), ndrc_g.hacks, Config.PreciseExceptions);
+    SysPrintf("ndrc config: mul=%d, ha=%x, pg=%x, pex=%d\n",
+      get_cycle_multiplier(), ndrc_g.hacks, ndrc_g.hacks_pergame,
+      Config.PreciseExceptions);
   }
   ndrc_g.cycle_multiplier_old = Config.cycle_multiplier;
   ndrc_g.hacks_old = ndrc_g.hacks | ndrc_g.hacks_pergame;
