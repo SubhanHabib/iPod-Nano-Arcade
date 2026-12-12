@@ -28,6 +28,11 @@ extern uint16_t *n64_picture;             /* RGB565, 320x240 (heap, set by n64_c
  * the landscape blit are straight runs; 0 = rows of 320. The app sets n64_picture_cm_ok in
  * landscape; the GPU copy uses the column order only then. */
 extern uint8_t n64_picture_cm, n64_picture_cm_ok;
+/* N64_DIRECT_OUT: the app's n64_out_fb (landscape only, else 0) waits for the LCD back buffer
+ * and returns it; the GPU copy then also stores the picture there (columns OX.., full 8-bit
+ * colour) and sets n64_out_done to that buffer, so the app skips its own blit for it. */
+extern uint32_t *(*n64_out_fb)(void);
+extern uint32_t *n64_out_done;
 /* cartridge page cache (32 KiB pages): set up after the size is known, then fill.
  * n64_cache_init first takes the core's own blocks (n64_core_bytes in all). */
 unsigned n64_core_bytes(void);

@@ -37,6 +37,10 @@ extern uint32_t n64_us_rdp;
 extern unsigned n64_pictures;
 extern uint16_t *n64_picture;
 extern uint8_t n64_picture_cm, n64_picture_cm_ok;
+extern uint32_t *(*n64_out_fb)(void);
+extern uint32_t *n64_out_done;
+extern unsigned nano_gl_fs[4];
+static unsigned nano_gl_swaps;   /* frames ended (or started rendering) at a swap */
 extern unsigned n64_ram_bytes;
 extern uintptr_t n64_gpu_alias;
 }
@@ -976,6 +980,30 @@ static uint8_t row_rgba[320 * 4];
 #ifndef N64_COPY_PLD
 #define N64_COPY_PLD 1   /* frame copy-out: preload the cached alias ahead of the reads */
 #endif
+#ifndef N64_DIRECT_OUT
+#define N64_DIRECT_OUT 0   /* see port.h: the GPU copy also writes the LCD back buffer */
+#endif
+#ifndef N64_DEFER_COLLECT
+#define N64_DEFER_COLLECT 0   /* swap starts the GPU render and returns; the copy waits for the next VI or display list */
+#endif
+#if N64_DEFER_COLLECT && !GL2_EGL_END_ASYNC
+#error "N64_DEFER_COLLECT needs GL2_EGL_END_ASYNC (Makefile GL2DEFS)"
+#endif
+static void swap_tail(void);
+#if N64_DEFER_COLLECT
+static uint8_t defer_pending;
+#endif
+#define OUT_X 56u          /* the app's landscape picture column (n64_main.c OX) */
+#if N64_DIRECT_OUT && N64_COPY_PLD && defined(__arm__)
+/* 4 words per STM: the LCD back buffer is Strongly-ordered (one bus write per store otherwise) */
+static inline void out4(uint32_t *&o, const uint32_t *t)
+{
+    __asm__ volatile("ldmia %1, {r0-r3}\n\tstmia %0!, {r0-r3}" : "+r"(o) : "r"(t) : "r0", "r1", "r2", "r3", "memory");
+}
+#else
+#undef N64_DIRECT_OUT
+#define N64_DIRECT_OUT 0
+#endif
 static GLuint sweep_tex;   /* see OGL_SwapBuffers */
 static unsigned alias_rec0;   /* recoveries when the alias readback started */
 /* invalidate D-cache lines of a cached alias range (32-byte lines; read-only use, so no dirty data is lost) */
@@ -995,6 +1023,22 @@ void OGL_SwapBuffers()
     if (geo_tris > nano_gl_geo[2]) nano_gl_geo[2] = geo_tris;
     if (frame_draws > nano_gl_geo[5]) nano_gl_geo[5] = frame_draws;
     nano_gl_geo[6] = nano_gl_geo[7] = geo_tris = 0; last_kind = 0;
+    ++nano_gl_swaps;
+#if N64_DEFER_COLLECT
+    /* Queued window surface: start the render and let the game run while the GPU draws; the
+     * picture is read at the next VI or display list (nano_gl_collect), with the GPU idle and
+     * no frame open, as here. 1 = not possible (frame still open): end it below as before. */
+    {   uint32_t t0 = n64_usec();
+        int k = gl2_egl_end_async();
+        nano_gl_us_wait += n64_usec() - t0;
+        if (k == 0) { defer_pending = 1; ++nano_gl_fs[3]; return; }
+    }
+#endif
+    swap_tail();
+}
+/* the frame end: read-back, copy-out, texture sweep */
+static void swap_tail(void)
+{
     /* Two read-back pixels end the frame and identify the target: qbuf(0) (queued EGL) or
      * the app's lcd_back (not queued). A match on both lets the copy read the target directly
      * (one pass) instead of 240 row reads through the rotation in glReadPixels. */
@@ -1059,11 +1103,28 @@ void OGL_SwapBuffers()
          * the copy is one straight run, two pixels per store, and so is the app's blit */
         const int cm = N64_PIC_COLS && n64_picture_cm_ok;
         n64_picture_cm = (uint8_t)cm;
+#if N64_DIRECT_OUT
+        uint32_t *ofb = 0;
+#endif
         for (int pass = 0; pass < 2; ++pass) {
             src = direct_target;
             if (cm) {
                 if (alias) { src = (const uint32_t *)(t + n64_gpu_alias); dcache_drop(src, bytes); }
                 uint32_t *d = (uint32_t *)n64_picture;
+#if N64_DIRECT_OUT
+                n64_out_done = 0;
+                ofb = alias && pass == 0 && n64_out_fb ? n64_out_fb() : 0;
+                if (ofb) {   /* the same pass also stores the panel's columns OUT_X.. (alpha opaque) */
+                    uint32_t *o = ofb + OUT_X * 240u, w[8];
+                    for (unsigned i = 0; i < 320u * 240u / 2u; i += 4u, src += 8) {
+                        if (i + 32u < 320u * 240u / 2u) __builtin_prefetch(src + 64);
+                        for (unsigned k = 0; k < 8u; ++k) w[k] = src[k] | 0xff000000u;
+                        d[i] = to565(w[0]) | (uint32_t)to565(w[1]) << 16; d[i + 1] = to565(w[2]) | (uint32_t)to565(w[3]) << 16;
+                        d[i + 2] = to565(w[4]) | (uint32_t)to565(w[5]) << 16; d[i + 3] = to565(w[6]) | (uint32_t)to565(w[7]) << 16;
+                        out4(o, w); out4(o, w + 4);
+                    }
+                } else
+#endif
 #if N64_COPY_PLD
                 if (alias)   /* cached alias: preload 8 lines (256 bytes) ahead, one per 32-byte line */
                     for (unsigned i = 0; i < 320u * 240u / 2u; i += 4u, src += 8) {
@@ -1101,6 +1162,9 @@ void OGL_SwapBuffers()
                 miss |= src[w] != ((const volatile uint32_t *)direct_target)[w];
             }
             dcache_drop(src, bytes);
+#if N64_DIRECT_OUT
+            if (!miss && ofb) { n64_out_done = ofb; ++nano_gl_fs[2]; }
+#endif
             if (!miss) break;
             if (++nano_gl_alias[1] >= 3u) nano_gl_alias[0] = 2u;
             alias = 0;   /* copy this frame again, uncached */
@@ -1377,7 +1441,19 @@ extern "C" int nano_gl_open(u8 *rdram, u8 *dmem, u8 *imem, u32 **regs, u8 *heade
 #ifndef N64_FRAMESKIP
 #define N64_FRAMESKIP 0
 #endif
-extern "C" { unsigned nano_gl_fs[2]; }   /* display lists run, skipped (report "fs") */
+extern "C" { unsigned nano_gl_fs[4]; }   /* display lists run, skipped, direct-out pictures, deferred frame ends (report "fs") */
+/* N64_DEFER_COLLECT: finish the frame the last swap started (before any other GL call) */
+static void nano_gl_collect(void)
+{
+#if N64_DEFER_COLLECT
+    if (!defer_pending) return;
+    defer_pending = 0;
+    uint32_t t0 = n64_usec();
+    (void)gl2_egl_collect();   /* a fault shows as a failed read-back in swap_tail (recovered as before) */
+    nano_gl_us_wait += n64_usec() - t0;
+    swap_tail();
+#endif
+}
 #if N64_FRAMESKIP
 static uint8_t fs_skip, fs_any;
 #endif
@@ -1385,6 +1461,7 @@ static uint8_t fs_skip, fs_any;
 /* one graphics task (HLE) */
 extern "C" void nano_gl_dlist(void)
 {
+    nano_gl_collect();
 #if N64_FRAMESKIP
     if (fs_skip) {
         fs_any = 1; ++nano_gl_fs[1];
@@ -1406,6 +1483,7 @@ extern "C" void nano_gl_dlist(void)
 extern "C" void nano_gl_vi(void)
 {
     MERGE_FLUSH();
+    nano_gl_collect();
 #if N64_FRAMESKIP
     if (fs_skip) { if (fs_any) fs_skip = fs_any = 0; return; }   /* the skipped frame ends at this VI */
 #endif
@@ -1415,9 +1493,9 @@ extern "C" void nano_gl_vi(void)
     if (OGL.mustRenderDlist) {
         OGL.screenUpdate = true;
 #if N64_FRAMESKIP
-        unsigned p = n64_pictures;
+        unsigned p = nano_gl_swaps;
         VI_UpdateScreen();
-        fs_skip = n64_pictures != p;   /* a picture was shown: skip the next frame */
+        fs_skip = nano_gl_swaps != p;   /* a picture was ended: skip the next frame */
 #else
         VI_UpdateScreen();
 #endif

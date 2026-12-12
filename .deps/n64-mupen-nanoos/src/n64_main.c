@@ -177,6 +177,10 @@ static void blit_cm(uint32_t *fb, const uint16_t *src) {
 }
 #define CLEAR_SIDES(fb) ap_clear_outside(fb, OX, 0, 320, 240)
 #endif
+#if N64_PIC_COLS
+/* N64_DIRECT_OUT (port.h): the GPU copy also stores the landscape picture into this buffer */
+static uint32_t *out_fb(void) { if (gk_portrait()) return 0; wait_ready(); return A->lcd_back(); }
+#endif
 /* portrait, only for the frame after turning the iPod: gk_blit_p43 reading the column order */
 static void blit_p43_cm(uint32_t *fb, const uint16_t *src) {
     uint32_t *o = fb;
@@ -570,6 +574,9 @@ int nano_example_main(const struct nanoos_api *api) {
         n64_keys(keys, stick_x, stick_y);
 
         n64_picture_cm_ok = (uint8_t)!gk_portrait();   /* the GPU copy's picture order (N64_PIC_COLS) */
+#if N64_PIC_COLS
+        n64_out_fb = out_fb;
+#endif
         uint32_t a = A->usec(), p0 = n64_pictures;
         while (n64_pictures == p0 && !n64_error && A->usec() - a < 40000u) n64_step(4096);
         uint32_t b = A->usec();
@@ -663,7 +670,7 @@ int nano_example_main(const struct nanoos_api *api) {
             wait_ready();
             uint32_t *fb = A->lcd_back();
 #if N64_PIC_COLS
-            if (n64_picture_cm) { if (gk_portrait()) blit_p43_cm(fb, n64_picture); else { blit_cm(fb, n64_picture); CLEAR_SIDES(fb); } }
+            if (n64_picture_cm) { if (gk_portrait()) blit_p43_cm(fb, n64_picture); else { if (n64_out_done != fb || n64_pictures == shown_pictures) blit_cm(fb, n64_picture); CLEAR_SIDES(fb); } }
             else
 #endif
             if (gk_portrait()) gk_blit_p43(fb, n64_picture, 320, 0, 180);
@@ -677,7 +684,7 @@ int nano_example_main(const struct nanoos_api *api) {
                 if (gk_portrait()) { gk_text(fb, &f_small, 4, 184, split_line, 0xffff00u, 0); gk_text(fb, &f_small, 4, 198, diag_line, 0xffff00u, 0); gk_text(fb, &f_small, 4, 212, gl_line, 0xffff00u, 0); gk_text(fb, &f_small, 4, 226, gp_line, 0xffff00u, 0); }
                 else { gk_text(fb, &f_small, OX + 2, 2, split_line, 0xffff00u, 0); gk_text(fb, &f_small, OX + 2, 16, diag_line, 0xffff00u, 0); gk_text(fb, &f_small, OX + 2, 30, gl_line, 0xffff00u, 0); gk_text(fb, &f_small, OX + 2, 44, gp_line, 0xffff00u, 0); }
             }
-            present();
+            present(); n64_out_done = 0;
             draw_us += A->usec() - b; ++presents;
             shown_pictures = n64_pictures; last_hud_fps = gk_meter.gen;
             controls_changed = 0;
@@ -698,8 +705,8 @@ int nano_example_main(const struct nanoos_api *api) {
             text(" geo "); for (unsigned i = 0; i < 10u; ++i) word(nano_gl_geo[i]);
             text(" cmb "); for (unsigned i = 0; i < 10u; ++i) word(nano_gl_cmb[i]);
             text(" tmemo "); word(nano_tex_memo_skips); word(nano_tmem_gen);
-            {   extern unsigned nano_gl_fs[2];   /* display lists drawn, skipped (N64_FRAMESKIP) */
-                text(" fs "); word(nano_gl_fs[0]); word(nano_gl_fs[1]); }
+            {   extern unsigned nano_gl_fs[4];   /* display lists drawn, skipped (N64_FRAMESKIP), direct-out pictures, deferred frame ends */
+                text(" fs "); word(nano_gl_fs[0]); word(nano_gl_fs[1]); word(nano_gl_fs[2]); word(nano_gl_fs[3]); }
 #if N64_GL
             {   /* GL runtime packet headers (gl2api.c): words sent, part words, full headers, deltas */
                 extern uint32_t gl2_prof2[8], gl2_delta_headers;

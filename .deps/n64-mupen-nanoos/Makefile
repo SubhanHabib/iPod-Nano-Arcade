@@ -68,14 +68,22 @@ N64_COPY_PLD ?= 1
 # FRAMESKIP: 1 = the display lists of every other frame are not drawn (the game runs every frame,
 # every other picture is drawn, copied and shown: faster game, fewer pictures). 0 = draw all.
 N64_FRAMESKIP ?= 0
+# DIRECT_OUT: the frame copy-out also stores the landscape picture straight into the LCD back
+# buffer, so the app skips its own blit of that picture. 0 = the app blits it.
+N64_DIRECT_OUT ?= 0
+# DEFER_COLLECT: the swap starts the GPU render and returns (queued window surface, device
+# kernel only); the picture is read back and copied at the next VI or display list, so the
+# render overlaps the game's CPU work (one frame later on screen). 0 = wait at the swap.
+# 2 = NanoEmu test of the deferred read-back (the frame is still ended at the swap).
+N64_DEFER_COLLECT ?= 0
 # extra defines for the Mupen64Plus core only (CPU/dynarec experiments)
 N64_CORE_EXTRA ?=
 N64_OPTS := -DN64_ARENA_SMALL=$(N64_ARENA_SMALL) -DN64_ALIAS_READBACK=$(N64_ALIAS_READBACK) -DN64_CPU_PICTURE=$(N64_CPU_PICTURE) -DN64_MK64_FIX=$(N64_MK64_FIX) -DN64_NEVER_SOFT=$(N64_NEVER_SOFT) \
   -DN64_RDRAM_ARENA=$(N64_RDRAM_ARENA) -DN64_NEAR_CLIP=$(N64_NEAR_CLIP) -DN64_NV_NATIVE=$(N64_FAST_VERTS) -DN64_GPU_COMBINE=$(N64_GPU_COMBINE) -DN64_TEX_MEMO=$(N64_TEX_MEMO) -DN64_PIC_COLS=$(N64_PIC_COLS) \
   -DN64_MERGE_DRAWS=$(N64_MERGE_DRAWS) -DN64_KEEP_ARRAYS=$(N64_KEEP_ARRAYS) -DN64_CLIENT_ASYNC=$(N64_CLIENT_ASYNC) \
-  -DN64_BURST_BLIT=$(N64_BURST_BLIT) -DN64_COPY_PLD=$(N64_COPY_PLD) -DN64_FRAMESKIP=$(N64_FRAMESKIP)
+  -DN64_BURST_BLIT=$(N64_BURST_BLIT) -DN64_COPY_PLD=$(N64_COPY_PLD) -DN64_FRAMESKIP=$(N64_FRAMESKIP) -DN64_DIRECT_OUT=$(N64_DIRECT_OUT) -DN64_DEFER_COLLECT=$(N64_DEFER_COLLECT)
 N64_ARENA := $(if $(filter 1,$(N64_ARENA_SMALL)),12058624u,12582912u)
-GL2DEFS := -DGL2_MAX_TEXTURES=420 -DGL2_TEXTURE_SLOT_BYTES=65536u -DGL2_TEXTURE_ARENA_BYTES=$(N64_ARENA) -DGL2_MAX_TEXTURE_SIZE=256 -DGL2_MAX_PROGRAMS=$(if $(filter 1,$(N64_GPU_COMBINE)),7,5) \
+GL2DEFS := -DGL2_EGL_END_ASYNC=$(N64_DEFER_COLLECT) -DGL2_MAX_TEXTURES=420 -DGL2_TEXTURE_SLOT_BYTES=65536u -DGL2_TEXTURE_ARENA_BYTES=$(N64_ARENA) -DGL2_MAX_TEXTURE_SIZE=256 -DGL2_MAX_PROGRAMS=$(if $(filter 1,$(N64_GPU_COMBINE)),7,5) \
   -DGL2_MAX_SHADERS=$(if $(filter 1,$(N64_GPU_COMBINE)),8,6) -DGL2_SHADER_SOURCE_BYTES=1024 -DGL2_FBO_SOFT_SIZE=16 -DGL2_BUFFER_BYTES=4096 -DGL2_MAX_BUFFERS=2
 APP_CPPFLAGS += $(GL2DEFS) $(N64_OPTS) -DN64_GL=$(N64_GL)
 # GPU frame wait 200 ms (runtime default 50 ms): a heavy N64 frame is slow, not a hung GPU.

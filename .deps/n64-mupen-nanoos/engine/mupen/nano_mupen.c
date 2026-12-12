@@ -64,6 +64,8 @@ uintptr_t n64_gpu_alias;
 unsigned n64_frames, n64_pictures, n64_bank_count, n64_error, n64_gfx_tasks, n64_tc_used;
 uint16_t *n64_picture;              /* 320x240 RGB565, on the heap (core_blocks) */
 uint8_t n64_picture_cm, n64_picture_cm_ok;   /* see port.h */
+uint32_t *(*n64_out_fb)(void);
+uint32_t *n64_out_done;
 void *n64_dynarec_hash;             /* new_dynarec's 64K x 2 block hash, on the heap */
 unsigned n64_rom_reads, n64_rom_evictions;
 
