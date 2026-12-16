@@ -121,7 +121,7 @@ If something doesn't work, open an issue. Say which console and game, and whethe
 
 ## Build it yourself
 
-See [docs/BUILDING.md](docs/BUILDING.md). You need the ARM GCC toolchain, Python 3 and the NanoApps SDK. It also covers testing in the NanoEmu emulator without an iPod.
+See [docs/BUILDING.md](docs/BUILDING.md). You need the ARM GCC toolchain, Python 3 and the NanoApps SDK. It also covers testing in the NanoEmu emulator without an iPod. Current development status, open issues and the active branch are in [docs/STATUS.md](docs/STATUS.md).
 
 ## Credits
 

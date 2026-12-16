@@ -1,0 +1,126 @@
+# Project status
+
+The living context file for anyone (person or agent) picking up work on Arcade. Keep it current:
+update it in the same commit as any change that moves a feature, fixes a bug, changes what is on
+the test iPod, or opens a new problem. Newest facts win; delete what is no longer true.
+
+Last updated: 2026-12-16
+
+## Where the work is
+
+| Branch | What it is |
+|---|---|
+| `claude/project-thread-62xf5v` | **Active development branch.** Everything below is on it. |
+| `main` | The v1.0 source. 26 commits behind the active branch; not merged yet. |
+| tag `v1.0` (4b9d214) | Released 2026-12-11. `dist/arcade-1.0.zip` and `dist/arcade-beta-1.0.zip`. |
+
+Rules for this repo:
+- Commit author: `~~subs <5957020+SubhanHabib@users.noreply.github.com>` (set in the repo's git
+  config). No AI attribution lines in commits or files.
+- Never commit game files, disc images, BIOS files or `.claude/`.
+- Debug info and FPS overlays stay off by default. No save states in v1. No features the owner
+  has not asked for.
+- Work in small builds that can be tested on the iPod, and say which Debug overlay numbers to read.
+
+## The two apps
+
+- **Arcade** (stable): GB/GBC, NES, SNES, GBA, Genesis, Master System, Game Gear. Data in
+  `/Apps/Data/Arcade`. On the test iPod it is still the v1.0 build.
+- **Arcade Beta**: all of the above plus PS1 and N64. Data in `/Apps/Data/ArcadeBeta`. This is where
+  new work is tested.
+
+## Changes since v1.0
+
+### N64 (Mario Kart 64 is the benchmark)
+- GL renderer: async draw queue, draw merging, faster copy of the finished picture.
+- Deferred frame collect and direct LCD output, **on by default** (`N64_DEFER_COLLECT`,
+  `N64_DIRECT_OUT`).
+- Less CPU time in Mario Kart 64 (skips audio synthesis work, links dirty blocks).
+- Touch controls drawn from recorded runs (`N64_PAD_RUNS`, on by default).
+- Optional frameskip (`N64_FRAMESKIP`), off by default.
+- NanoEmu test knobs: `N64_EMU_PULSE_FROM`, `N64_EMU_NO_INPUT`.
+
+### PS1
+- Renderers: fewer uploads, binning, lines and write-back speedups in the MBX (GPU) renderer; ARM
+  assembly for common software-renderer spans (`NANO_UNAI_ASM_G8`).
+- Dynarec: guard against running stale compiled code; checks at frame-ending interrupts.
+- Per-game hacks in `.deps/nano-pcsx-drc/libpcsxcore/database.c`:
+  - `drc_smc_strict_db`: Gran Turismo 1/2 serials (incl. Greatest Hits, Platinum, PSone Books)
+    get strict self-modifying-code checks.
+  - `drc_gte_exact_db`: Gran Turismo 1 gets exact GTE maths.
+- CD-ROM: ported upstream seek-stuck fix and LocL reset.
+- Diagnostics: `/Data/PS1/debug.log` stall log when Debug info is on (not yet seen working on the
+  device), `nano_core_diag()` / `ps1_core_diag()` text dumps, last probe on the Debug overlay.
+- Build switches for A/B testing (all off by default): `PS1_FORCE_UNAI`, `PS1_FORCE_GPU`,
+  `NANO_SMC_STRICT_ALL`, `NANO_SMC_STRICT_NONE`, unai dithering and auto frameskip defines.
+
+### Storage and the Arcade app
+- **"No games until restart" fix** (`.deps/NanoOS/runtime/storage/mount.c`, 75b6611): after a big
+  copy from a Mac, the iPod firmware can reuse its old checkpoint (index) block for new data before
+  writing the next checkpoint. The reader stopped with `mount rc -8` (stage 4, replay). It now
+  replays that block like other reused blocks and mounts the disk read-only. Only the current root
+  block is still fatal. Host test in `test_mount.c` covers it. Needs kernel and front end rebuilt
+  (the kernel hands its mount to apps).
+- `nano_fs_read_only()` in the SDK. Arcade shows "Saving off until you restart the iPod" when the
+  mount is read-only, and Rescan now retries a failed mount.
+- Author credit: "by NotSoConceptual" on the start screen, "Arcade 1.0 by NotSoConceptual" at the
+  end of Settings (`ARCADE_AUTHOR` in `arcade.c`). There is no About screen.
+
+## Current state on the test iPod (Arcade Beta)
+
+| Game | State |
+|---|---|
+| Mario Kart 64 | 18-21 fps in races (was 12.3). Short tests only. |
+| Crash Bandicoot | About 18 fps in levels, no graphics glitches seen. |
+| Gran Turismo (USA) Rev 1 | **Not working.** With strict SMC checks it crawls (about 5 fps of emulation, nothing drawn). The build on the iPod (`NANO_SMC_STRICT_NONE`) runs at full speed, 60 fps, but the screen stays black where the race should start; waiting on the owner to say if the race ever appears. Under the interpreter the race loads. The interpreter files in its folder were renamed to `.prev-20261212-215358`. |
+
+Installed builds (Arcade Beta, 2026-12-12 22:53): front end 63dc6816, kernel 36eaee30, PS1 68a2f633
+(built with `GLUEFLAGS=-DNANO_SMC_STRICT_NONE`), N64 e8097824. sha1s depend on the compiler: this
+Mac uses arm-none-eabi-gcc 12.3.1 (STM32CubeCLT); builds made with GCC 16 do not match byte for byte.
+
+## Open issues
+
+1. **Gran Turismo race start**: see above. Next step depends on whether the race appears with
+   strict SMC off. If it does, make "no strict SMC for GT" the default (drop it from
+   `drc_smc_strict_db`). If not, compare the dynarec against the interpreter at the race load.
+2. **16GB unit, disk error that a restart does not clear** (reported by a user on v1.0): Debug line
+   `mount rc -8 st 1.0`, i.e. stage 1 (finding the context block at the end of the flash), not the
+   stage 4 case fixed above. Block 1063 has 22 written pages while `context()` in `mount.c` only checks
+   pages 0-5; block 1062 reads back with an error. Probably the firmware appends newer context copies
+   further into the block. Not fixed on this branch; another agent may have a fix to compare.
+3. The "No games" fix is not in the stable app or in a release yet.
+4. `/Data/PS1/debug.log` stays empty on the device.
+5. Not yet confirmed on the iPod: tilt steering after rotating mid-game, Donkey Kong 64.
+6. `main` needs the active branch merged, then a v1.1 release.
+
+## Build and install
+
+Full setup is in [BUILDING.md](BUILDING.md). Short form, from the repo root:
+
+```sh
+# PS1 library (UNAI renderer + dynarec)
+make -C .deps/nano-pcsx-drc -f "$PWD/.deps/ps1-gpu-nanoos/drc/drc.mk" fpic= ARCH=arm \
+  BUILTIN_GPU=unai GPU_UNAI_NO_OLD=1 TARGET=nano-pcsx.a nano-pcsx.a
+# PS1 core (add GLUEFLAGS=-D... for A/B switches)
+cd .deps/ps1-gpu-nanoos && make DRC=1 BUILD=build-arcade
+# N64 core
+cd .deps/n64-mupen-nanoos && make -j8 BUILD=build-arcade build-arcade/game.bin
+# kernel
+make -C .deps/NanoOS KERNEL_DEFS=-DNANOOS_GAME_PROFILE
+# Beta front end
+make -C .deps/arcade-nanoos BUILD=build-beta ARCADE_DATA=ArcadeBeta frontend
+# stage and install (iPod mounted at /Volumes/iPod)
+tools/stage.sh beta <path to NanoApps>
+tools/deploy.sh beta
+```
+
+`deploy.sh` never deletes on the iPod: replaced files are kept as `.prev-<timestamp>`. Compare every
+copied file with `cmp` afterwards, and eject (`diskutil eject /Volumes/iPod`) only when no other copy
+is running.
+
+Storage tests (host):
+
+```sh
+cd .deps/NanoOS/runtime/storage
+cc -std=gnu99 -O1 -w -I. -I.. test_mount.c mount.c sftl.c disk.c handoff.c -o /tmp/tm && /tmp/tm
+```
