@@ -93,7 +93,12 @@ Mac uses arm-none-eabi-gcc 12.3.1 (STM32CubeCLT); builds made with GCC 16 do not
    New problem: 0 games. `L 1/1 rc -1`: of the two folders Arcade lists (`/Data/MasterSystem`,
    `/Data/GameGear` in the stable app) one opened and one failed, and no fixed-slot
    `/Data/<console>/Games/NN/cart.*` file was found. Likely the tester's folder layout differs from
-   what Arcade expects; need a listing of the tester's `Data` folder and the Test build 8 source.
+   what Arcade expects; need a listing of the tester's `Data` folder. Test build 8 = c3cb750 with
+   the label changed (strings and file list match a rebuild; size differs by compiler only).
+   Host check 2026-12-18: a FAT32 image made by macOS with `/Data/GameBoy/Games/00/cart.bin`,
+   `/Data/NES/Games/00/cart.bin` and `/Data/MasterSystem/<name>.sms` opens and lists correctly
+   through partition.c/hfs.c/fat.c (any letter case); a missing `/Data/GameGear` gives the same
+   `L 1/1` pattern. So FAT lookup works; the tester's files are not where or named as expected.
 3. The "No games" fix is not in the stable app or in a release yet.
 4. `/Data/PS1/debug.log` stays empty on the device.
 5. Not yet confirmed on the iPod: tilt steering after rotating mid-game, Donkey Kong 64.
