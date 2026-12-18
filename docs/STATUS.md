@@ -11,7 +11,7 @@ Last updated: 2026-12-18
 | Branch | What it is |
 |---|---|
 | `claude/project-thread-62xf5v` | **Active development branch.** Everything below is on it. |
-| `main` | v1.0 plus 47f2981 (2026-12-18: NanoOS storage FAT support, mount fixes for the 16GB disk error, Arcade library paths). The active branch has merged main; main does not have the active branch's work yet. |
+| `main` | v1.0 plus c3cb750 (2026-12-18: NanoOS storage FAT support, mount fixes for the 16GB disk error, Arcade library paths). The active branch has merged main; main does not have the active branch's work yet. |
 | tag `v1.0` (4b9d214) | Released 2026-12-11. `dist/arcade-1.0.zip` and `dist/arcade-beta-1.0.zip`. |
 
 Rules for this repo:
@@ -84,7 +84,7 @@ Mac uses arm-none-eabi-gcc 12.3.1 (STM32CubeCLT); builds made with GCC 16 do not
    strict SMC off. If it does, make "no strict SMC for GT" the default (drop it from
    `drc_smc_strict_db`). If not, compare the dynarec against the interpreter at the race load.
 2. **16GB unit, disk error that a restart does not clear** (v1.0 user, Debug line `mount rc -8 st 1.0`):
-   addressed on `main` by 47f2981 (context search and log replay for the 1064x256 layout, host test
+   addressed on `main` by c3cb750 (context search and log replay for the 1064x256 layout, host test
    `test_mount_1064.c`, which passes here) and merged into the active branch. Not yet tested on the
    iPod or released. That commit also adds FAT support (`fat.c`; `test_fat.py` needs mtools).
 3. The "No games" fix is not in the stable app or in a release yet.
