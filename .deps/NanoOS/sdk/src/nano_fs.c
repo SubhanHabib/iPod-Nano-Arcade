@@ -243,3 +243,108 @@ void nano_fs_root(uint32_t out[4]) {
     out[0] = g->mount.candidate[0].block; out[1] = g->mount.candidate[0].gen;
     out[2] = g->mount.candidate[0].key; out[3] = g->mask[g->mount.candidate[0].block % 2088u];
 }
+
+/* Readable report of a failed mount, '\n'-separated lines (for a photo of the screen). */
+static char *pf_s(char *p, char *e, const char *s) { while (*s && p < e) *p++ = *s++; return p; }
+static char *pf_u(char *p, char *e, uint32_t v) {
+    char t[12]; int n = 0; do { t[n++] = (char)('0' + v % 10u); v /= 10u; } while (v);
+    while (n && p < e) *p++ = t[--n];
+    return p;
+}
+static char *pf_i(char *p, char *e, int32_t v) {
+    if (v < 0) { p = pf_s(p, e, "-"); return pf_u(p, e, (uint32_t)(-(v + 1)) + 1u); }
+    return pf_u(p, e, (uint32_t)v);
+}
+static char *pf_x(char *p, char *e, uint32_t v, int digits) {
+    for (int i = digits - 1; i >= 0 && p < e; --i) *p++ = "0123456789ABCDEF"[(v >> (i * 4)) & 15u];
+    return p;
+}
+static uint32_t pf_be(const unsigned char *b) { return (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3]; }
+static uint32_t pf_le(const unsigned char *b) { return (uint32_t)b[3] << 24 | (uint32_t)b[2] << 16 | (uint32_t)b[1] << 8 | b[0]; }
+int nano_fs_probe_text(char *out, unsigned cap) {
+    if (!out || cap < 2) return 0;
+    char *p = out, *e = out + cap - 1;
+    const struct ns_game *g = g_ns_game;
+    const struct ns_mount *m = &g->mount;
+    const struct ns_probe *q = &ns_probe;
+    p = pf_s(p, e, "rc "); p = pf_i(p, e, g->strict_mount_rc);
+    p = pf_s(p, e, " st "); p = pf_u(p, e, m->stage);
+    p = pf_s(p, e, " d "); p = pf_x(p, e, m->detail, 8);
+    p = pf_s(p, e, " p "); p = pf_i(p, e, g->part_rc);
+    if (g->disk.map) {   /* the chip opened: what is on the disk */
+        unsigned char b[512];
+        p = pf_s(p, e, "\nfs "); p = pf_i(p, e, g->fs_rc); p = pf_s(p, e, g->fs.fat ? " fat " : " hfs ");
+        p = pf_u(p, e, g->fs.block_size); p = pf_s(p, e, " at "); p = pf_x(p, e, g->part_prefix, 5);
+        p = pf_s(p, e, "+"); p = pf_x(p, e, g->volume_sector ? g->volume_sector - g->part_prefix : 0, 5);
+        int rc = ns_game_peek(g_ns_game, g->part_prefix, 0, b, 512);
+        if (rc) { p = pf_s(p, e, "\nboot rc "); p = pf_i(p, e, rc); }
+        else {
+            p = pf_s(p, e, "\nboot "); p = pf_x(p, e, pf_be(b), 8); p = pf_x(p, e, pf_be(b + 4), 8);
+            p = pf_s(p, e, " "); p = pf_x(p, e, pf_be(b + 508) & 0xffffu, 4);
+            for (unsigned i = 0; i < 4; ++i) {
+                const unsigned char *q4 = b + 446 + i * 16;
+                if (!q4[4]) continue;
+                uint32_t first = pf_le(q4 + 8); unsigned char v[12]; int seen = 0;
+                p = pf_s(p, e, "\npt "); p = pf_x(p, e, q4[4], 2); p = pf_s(p, e, " "); p = pf_x(p, e, first, 8);
+                p = pf_s(p, e, " "); p = pf_x(p, e, pf_le(q4 + 12), 8);
+                /* the partition's first bytes, counting in 4096- then 512-byte sectors */
+                for (unsigned u = 0; u < 2 && !seen; ++u) {
+                    uint32_t lba = u ? first >> 3 : first, at = u ? (first & 7u) * 512u : 0;
+                    if (first > 0x00ffffffu || ns_game_peek(g_ns_game, g->part_prefix + lba, at + 3, v, 12)) continue;
+                    p = pf_s(p, e, u ? "\n512 " : "\n4k ");
+                    for (unsigned k = 0; k < 10; ++k) p = pf_x(p, e, v[k], 2);
+                }
+            }
+        }
+    }
+    if (m->root_fail_rc) { p = pf_s(p, e, "\nroot "); p = pf_i(p, e, (int32_t)m->root_fail_rc); p = pf_s(p, e, " "); p = pf_x(p, e, m->root_fail_detail, 8); }
+    if (q->active) {
+        p = pf_s(p, e, "\nblk "); p = pf_u(p, e, q->blocks_seen);
+        p = pf_s(p, e, " rd "); p = pf_u(p, e, q->reads);
+        p = pf_s(p, e, " re "); p = pf_u(p, e, q->retried);
+        if (q->pick_block) { p = pf_s(p, e, " ok "); p = pf_u(p, e, q->pick_block); p = pf_s(p, e, "/"); p = pf_u(p, e, q->pick_last); }
+        for (unsigned i = 0; i < q->blocks_seen && i < NS_PROBE_MAX; ++i) {
+            p = pf_s(p, e, "\n"); p = pf_u(p, e, q->b[i].block);
+            p = pf_s(p, e, "w"); p = pf_u(p, e, q->b[i].written);
+            p = pf_s(p, e, " "); p = pf_x(p, e, q->b[i].tag0, 8);
+        }
+        if (q->log[0]) { p = pf_s(p, e, "\n"); p = pf_s(p, e, q->log); }
+        if (q->fail_why) {
+            p = pf_s(p, e, "\nbad pg "); p = pf_u(p, e, q->fail_page);
+            p = pf_s(p, e, " why "); p = pf_u(p, e, q->fail_why);
+            p = pf_s(p, e, " "); p = pf_x(p, e, q->fail_word, 8);
+        }
+        p = pf_s(p, e, "\nmask "); p = pf_u(p, e, q->mask_diff);
+        p = pf_s(p, e, " odd "); p = pf_u(p, e, q->odd);
+        p = pf_s(p, e, " db "); p = pf_u(p, e, ns_geo.data_blocks);
+        p = pf_s(p, e, " roots "); p = pf_u(p, e, m->roots);
+        if (q->hdr_word) {
+            p = pf_s(p, e, "\nhdr "); p = pf_u(p, e, q->hdr_page); p = pf_s(p, e, " "); p = pf_x(p, e, q->hdr_word, 8);
+            p = pf_s(p, e, " was "); p = pf_x(p, e, q->hdr_first, 8);
+        }
+        if (q->first_rc) {
+            p = pf_s(p, e, "\n1st "); p = pf_i(p, e, q->first_rc); p = pf_s(p, e, " st "); p = pf_u(p, e, q->first_stage);
+            p = pf_s(p, e, " "); p = pf_x(p, e, q->first_detail, 8);
+        }
+        if (m->roots) {
+            p = pf_s(p, e, "\nroot "); p = pf_u(p, e, m->candidate[0].block);
+            p = pf_s(p, e, " g "); p = pf_u(p, e, m->candidate[0].gen);
+            p = pf_s(p, e, " k "); p = pf_u(p, e, m->candidate[0].key);
+            p = pf_s(p, e, " m "); p = pf_u(p, e, g->mask[m->candidate[0].block % 2088u]);
+        }
+        if (q->fault) {
+            p = pf_s(p, e, "\nrd "); p = pf_u(p, e, q->ce); p = pf_s(p, e, ":"); p = pf_x(p, e, q->row, 6);
+            p = pf_s(p, e, " n"); p = pf_u(p, e, q->count); p = pf_s(p, e, " "); p = pf_i(p, e, q->fault_rc);
+            p = pf_s(p, e, " /");
+            for (unsigned k = 0; k < 4; ++k) { p = pf_s(p, e, " "); p = pf_i(p, e, q->by_count[k]); }
+        }
+        if (q->snapped) {
+            for (unsigned k = 0; k < 4; ++k) { p = pf_s(p, e, k == 0 || k == 3 ? "\n" : " "); p = pf_x(p, e, q->rec[k], 8); }
+            for (unsigned k = 1; k < 3; ++k) { p = pf_s(p, e, " "); p = pf_x(p, e, q->rec[k * 4], 8); }
+            p = pf_s(p, e, "\n"); p = pf_x(p, e, q->rec[12], 8);
+            for (unsigned k = 0; k < 2; ++k) { p = pf_s(p, e, " "); p = pf_x(p, e, q->data[k], 8); }
+        }
+    }
+    *p = 0;
+    return (int)(p - out);
+}

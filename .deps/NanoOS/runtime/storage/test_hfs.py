@@ -30,7 +30,7 @@ def image():
  # The initial catalog fork describes all99allocated blocks, including91
  # from an overflow record; its inline eight extents occupy only8blocks.
  file_extents=[(40+i*2,1) for i in range(8)]
- records=[entry(1,'Test',2),entry(2,'Apps',16),entry(16,'Icons',17),entry(17,'NanoOS.bin',18,file_extents)]
+ records=[entry(1,'Test',2),entry(2,'Apps',16),entry(2,'\0\0\0\0HFS+ Private Data',19),entry(16,'Icons',17),entry(17,'NanoOS.bin',18,file_extents)]
  records[-1]=bytearray(records[-1]);keylen=int.from_bytes(records[-1][:2],'big')+2
  records[-1][keylen+88+12:keylen+88+16]=be32(99)
  b[8192:12288]=leaf(records);b[12288:16384]=header()
@@ -42,7 +42,7 @@ def image():
  return b,payload
 def main():
  build=HERE/'build';build.mkdir(exist_ok=True);exe=build/'test_hfs'
- subprocess.run(['cc','-std=c99','-D_DARWIN_C_SOURCE','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(HERE/'test_hfs.c'),str(HERE/'hfs.c'),'-o',str(exe)],check=True)
+ subprocess.run(['cc','-std=c99','-D_DARWIN_C_SOURCE','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(HERE/'test_hfs.c'),str(HERE/'hfs.c'),str(HERE/'fat.c'),'-o',str(exe)],check=True)
  b,payload=image();p=build/'hfs-test.img';p.write_bytes(b)
  output=subprocess.check_output([str(exe),str(p)],text=True).strip();assert output==hashlib.sha256(payload).hexdigest(),output
  cases=[]

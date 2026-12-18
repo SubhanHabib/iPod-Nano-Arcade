@@ -475,7 +475,7 @@ static int ppn_page_to(unsigned ce, uint32_t row, unsigned count, uint32_t *dst)
     return r;
 }
 static int ppn_args(unsigned ce, uint32_t row, void *buf, uint32_t *meta) {
-    unsigned pb = nand.pages > 128u ? 8u : 7u;   /* 256-page blocks (16 GB chip): 8 page bits */
+    unsigned pb = nand.pages > 128u ? 8u : 7u;   /* 256-page blocks (1064 x 256 part): 8 page bits */
     if (ce > 1u || !buf || !meta || ((uintptr_t)buf & 3u) ||
         ((uintptr_t)meta & 3u) || !nand.caus || !nand.blocks || !nand.pages ||
         (row >> 19) >= nand.caus || ((row >> pb) & ((1u << (19u - pb)) - 1u)) >= nand.blocks ||
@@ -498,8 +498,8 @@ int nand_read_ppn_context(unsigned block, unsigned page, unsigned view, unsigned
     int big = nand.pages == 256 && nand.caus == 2 && nand.blocks >= 16 && nand.blocks <= 2048;
     unsigned pb = n31 ? 7u : 8u;
     if ((!n31 && !big) || (n31 && block != 2086 && block != 2087) ||
-        (big && (block >= nand.blocks || block + 8u < nand.blocks)) ||
-        page > (n31 ? 5u : 7u) || view > 1 || !count || count > 4 ||
+        (big && (block >= nand.blocks || block + 32u < nand.blocks)) ||
+        page > (n31 ? 5u : nand.pages - 1u) || view > 1 || !count || count > 4 ||
         !buf || !meta || ((uintptr_t)buf & 3u) || ((uintptr_t)meta & 3u)) return -3;
     int r = ppn_page(0, (view << 20) | (block << pb) | page, count);
     if (!r) {

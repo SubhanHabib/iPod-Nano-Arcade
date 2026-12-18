@@ -13,6 +13,8 @@ struct ns_hfs {
  struct ns_fork catalog,overflow;
  struct ns_tree cat_tree,ext_tree;
  unsigned char *cat_node,*ext_node;
+ /* FAT32 volume (fat.h): the calls below work the same on it. */
+ uint32_t fat,fat_root,walk_id,walk_logical,walk_cluster;uint64_t fat_offset,fat_bytes,fat_window;
 };
 struct ns_file {uint32_t id,kind;struct ns_fork fork;};
 /* Workspace: two separate32768byte node buffers. Read-only HFS+ parser.

@@ -3,7 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-struct source {unsigned masked,old_context,broken_tree,hole,conflict,bad_read,newer_outside,reserved_map,bad_boundary,bad_states,second_open,torn_block,torn_bank,torn_page,kind,prelude,after_tail,second_torn;uint32_t ticks;};
+struct source {unsigned masked,old_context,broken_tree,hole,conflict,bad_read,newer_outside,reserved_map,bad_boundary,bad_states,second_open,torn_block,torn_bank,torn_page,kind,prelude,after_tail,second_torn,size;uint32_t ticks;};
 static const unsigned section[48]={1,1,1,1,2,2,2,2,3,3,3,3,3,3,3,3,
  5,5,5,5,5,5,5,5,5,5,5,5,6,6,6,6,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4};
 static uint32_t clock_read(void *p){struct source *s=p;return s->ticks+=100;}
@@ -11,7 +11,7 @@ static int context(void *opaque,unsigned b,unsigned p,unsigned view,unsigned cou
  struct source *s=opaque;assert((b==2086||b==2087)&&p<=5&&view==1&&count==4);
  memset(out,255,16384);memset(r,255,64);
  r[0]=p==0||p==5?0x00ffff20:0x20|(p-1)<<8;r[1]=0xfffffff0u-(b==2086?0:6)-p;r[2]=r[3]=0;
- if(p==0||p==5)((uint32_t *)out)[3]=s->bad_boundary?0x08250825:0x08240824;
+ if(p==0||p==5)((uint32_t *)out)[3]=s->bad_boundary?0x08240825:s->size?s->size:0x08240824;
  if(s->old_context&&b==2087&&p==2)r[0]=0;
  /* Reserved tail deliberately looks non-bad in the bank arrays, as on
   * hardware: it must never be sent to the ordinary row callback. */
@@ -126,6 +126,9 @@ static void suite(void){
  struct source outside={.newer_outside=1};assert(mount(&outside,1000000)==NS_INCOMPLETE&&!m.map.ready);
  struct source reserved={.reserved_map=1};assert(mount(&reserved,1000000)==NS_FORMAT&&!m.map.ready);
  struct source boundary={.bad_boundary=1};assert(mount(&boundary,1000000)==NS_INCOMPLETE&&!m.map.ready);
+ /* The size differs per iPod: accepted, but the write path stays off. */
+ struct source other={.size=0x08220822};assert(!mount(&other,1000000)&&m.map.ready&&m.map.read_only&&ns_geo.data_blocks==2082);
+ struct source usual={0};assert(!mount(&usual,1000000)&&!m.map.read_only&&ns_geo.data_blocks==2084);
  struct source sb={.bad_states=1};assert(mount(&sb,1000000)==NS_FORMAT&&!m.map.ready);
  assert(m.detail==0x10000109&&m.root==3&&m.map.sectors==128);
  assert(m.root_state_words[0]==1&&m.root_state_words[1]==0x12340003);

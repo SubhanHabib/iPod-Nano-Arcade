@@ -28,11 +28,14 @@ struct ns_game {
  /* How this volume came up: 0 full mount here, 1 adopted the kernel's mount (handoff). */
  uint32_t adopted,mount_us,kernel_mount_us;
  uint32_t part_prefix;int part_rc;
+ uint32_t volume_sector;int fs_rc; /* the file system's place and mount result */
 };
 int ns_game_mount(struct ns_game *,const struct ns_mount_io *,const struct ns_write_io *,uint32_t budget_us);
 /* As ns_game_mount, but first tries to adopt a kernel handoff (runtime/storage/handoff.h);
  * falls back to a full mount when handoff is NULL or invalid. */
 int ns_game_mount_from(struct ns_game *,const void *handoff,const struct ns_mount_io *,const struct ns_write_io *,uint32_t budget_us);
+/* Raw bytes of the chip's disk, for a failed mount's report. */
+int ns_game_peek(struct ns_game *,uint32_t sector,uint32_t offset,void *,uint32_t length);
 /* Files remain valid until this volume is remounted; pread has ordinary short
  * EOF semantics, with done authoritative on an error. */
 int ns_game_open(struct ns_game *,const char *absolute_path,struct ns_file *);
