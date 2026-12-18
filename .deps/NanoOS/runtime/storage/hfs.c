@@ -156,7 +156,7 @@ static int read_cat_node(struct ns_hfs *v,uint32_t index,uint32_t *count){
  }
  *count=records;return 0;
 }
-static int cmp_cat_key(const unsigned char *p,uint32_t bytes,uint32_t parent,const char *name,unsigned len,uint32_t *key_out){
+static int cmp_cat_key(const unsigned char *p,uint32_t bytes,uint32_t parent,const uint16_t *name,unsigned len,uint32_t *key_out){
  if(bytes<10)return -2;
  uint32_t key=be16(p),chars=be16(p+6);
  if(chars>255||key!=6+chars*2||key+2>bytes)return -2;
@@ -165,12 +165,25 @@ static int cmp_cat_key(const unsigned char *p,uint32_t bytes,uint32_t parent,con
  if(rp<parent)return -1;
  if(rp>parent)return 1;
  unsigned n=chars<len?chars:len;
- for(unsigned j=0;j<n;++j){unsigned a=fold(be16(p+8+j*2)),b=fold((unsigned char)name[j]);if(a<b)return -1;if(a>b)return 1;}
+ for(unsigned j=0;j<n;++j){unsigned a=fold(be16(p+8+j*2)),b=fold(name[j]);if(a<b)return -1;if(a>b)return 1;}
  if(chars<len)return -1;
  if(chars>len)return 1;
  return 0;
 }
-static int lookup(struct ns_hfs *v,uint32_t parent,const char *name,unsigned len,struct ns_file *out){
+/* The file or folder a catalog leaf record (at its key) describes. */
+static int record_file(struct ns_hfs *v,const unsigned char *p,uint32_t bytes,uint32_t key,struct ns_file *out){
+ if(key+4>bytes)return NS_FORMAT;
+ const unsigned char *r=p+key+2;uint32_t type=be16(r),record_bytes=bytes-key-2;
+ struct ns_file f={0};
+ if(type==1){if(record_bytes<88)return NS_FORMAT;f.kind=1;f.id=be32(r+8);}
+ else if(type==2){if(record_bytes<248)return NS_FORMAT;f.kind=2;f.id=be32(r+8);
+  uint32_t mode=be16(r+42)&0xf000;if((mode&&mode!=0x8000)||be32(r+48)==0x686c6e6b)return NS_UNSUPPORTED;
+  int rc=fork_data(v,r+88,f.id,&f.fork);if(rc)return rc;
+ }else return NS_NOT_FOUND;
+ if(f.id<2)return NS_FORMAT;
+ *out=f;return 0;
+}
+static int lookup(struct ns_hfs *v,uint32_t parent,const uint16_t *name,unsigned len,struct ns_file *out){
  uint32_t node=v->cat_tree.root,steps=0;
  if(!node)return NS_NOT_FOUND;
  while(node){if(++steps>v->cat_tree.nodes)return NS_FORMAT;uint32_t count;
@@ -195,31 +208,17 @@ static int lookup(struct ns_hfs *v,uint32_t parent,const char *name,unsigned len
    const unsigned char *p=v->cat_node+start;uint32_t bytes=end-start,key=0;
    int c=cmp_cat_key(p,bytes,parent,name,len,&key);
    if(c==-2)return NS_FORMAT;
-   if(c<0){lo=mid+1;}else if(c>0){hi=mid;}else{
-    if(key+4>bytes)return NS_FORMAT;
-    const unsigned char *r=p+key+2;uint32_t type=be16(r),record_bytes=bytes-key-2;
-    struct ns_file f={0};
-    if(type==1){if(record_bytes<88)return NS_FORMAT;f.kind=1;f.id=be32(r+8);}
-    else if(type==2){if(record_bytes<248)return NS_FORMAT;f.kind=2;f.id=be32(r+8);
-     uint32_t mode=be16(r+42)&0xf000;if((mode&&mode!=0x8000)||be32(r+48)==0x686c6e6b)return NS_UNSUPPORTED;
-     rc=fork_data(v,r+88,f.id,&f.fork);if(rc)return rc;
-    }else return NS_NOT_FOUND;
-    if(f.id<2)return NS_FORMAT;
-    *out=f;return 0;
-   }
+   if(c<0){lo=mid+1;}else if(c>0){hi=mid;}else return record_file(v,p,bytes,key,out);
   }
   return NS_NOT_FOUND;
  }
  return NS_NOT_FOUND;
 }
-/* List the children of a folder in catalog order. Names with non-ASCII
- * characters are skipped (ns_hfs_open cannot open them). The callback must not
- * call back into this volume: it runs while the catalog node buffer is live. */
-int ns_hfs_list(struct ns_hfs *v,const char *path,int (*each)(void *,const char *,uint32_t),void *arg){
- if(!v||!path||!each)return NS_ARGUMENT;
- struct ns_file dir;int rc=ns_hfs_open(v,path,&dir);if(rc)return rc;
- if(dir.kind!=1)return NS_NOT_FILE;
- if(v->fat)return ns_fat_list(v,&dir,each,arg);
+/* Calls rec for every leaf record of a folder, in catalog order, until it returns nonzero.
+ * rec runs while the catalog node buffer is live. */
+typedef int (*cat_record)(void *,const unsigned char *,uint32_t bytes,uint32_t key);
+static int folder_walk(struct ns_hfs *v,uint32_t id,cat_record rec,void *arg){
+ int rc;
  uint32_t node=v->cat_tree.root,steps=0,count=0;
  if(!node)return NS_NOT_FOUND;
  for(;;){if(++steps>v->cat_tree.nodes)return NS_FORMAT;
@@ -230,7 +229,7 @@ int ns_hfs_list(struct ns_hfs *v,const char *path,int (*each)(void *,const char 
   for(uint32_t k=0;k<count;++k){
    uint32_t start=be16(v->cat_node+v->cat_tree.size-(k+1)*2),end=be16(v->cat_node+v->cat_tree.size-(k+2)*2);
    uint32_t bytes=end-start,key=0;
-   int c=cmp_cat_key(v->cat_node+start,bytes,dir.id,"",0,&key);
+   int c=cmp_cat_key(v->cat_node+start,bytes,id,0,0,&key);
    if(c==-2||key+6>bytes)return NS_FORMAT;
    if(c<=0||!found){pick_start=start;pick_key=key;pick_bytes=bytes;found=1;}
    if(c>0)break;
@@ -244,21 +243,79 @@ int ns_hfs_list(struct ns_hfs *v,const char *path,int (*each)(void *,const char 
   for(uint32_t k=0;k<count;++k){
    uint32_t start=be16(v->cat_node+v->cat_tree.size-(k+1)*2),end=be16(v->cat_node+v->cat_tree.size-(k+2)*2);
    const unsigned char *p=v->cat_node+start;uint32_t bytes=end-start;
-   uint32_t key=be16(p),chars=be16(p+6),parent=be32(p+2);
+   uint32_t key=be16(p),parent=be32(p+2);
    if(key+4>bytes)return NS_FORMAT;
-   if(parent<dir.id)continue;
-   if(parent>dir.id)return 0;
-   uint32_t type=be16(p+key+2);
-   if((type!=1&&type!=2)||!chars)continue;
-   char name[256];int ok=1;
-   for(uint32_t j=0;j<chars;++j){uint32_t c=be16(p+8+j*2);if(c<32||c>126){ok=0;break;}name[j]=(char)(c=='/'?':':c);}
-   if(!ok||name[0]=='.')continue;
-   name[chars]=0;
-   if(each(arg,name,type))return 0;
+   if(parent<id)continue;
+   if(parent>id)return 0;
+   if(rec(arg,p,bytes,key))return 0;
   }
   node=be32(v->cat_node);
  }
  return 0;
+}
+struct list_state{int (*each)(void *,const char *,uint32_t);void *arg;};
+static int list_record(void *arg,const unsigned char *p,uint32_t bytes,uint32_t key){
+ struct list_state *l=arg;(void)bytes;
+ uint32_t chars=be16(p+6),type=be16(p+key+2);
+ if((type!=1&&type!=2)||!chars)return 0;
+ char name[NS_NAME_BYTES];unsigned n=0;
+ for(uint32_t j=0;j<chars;++j){uint32_t c=be16(p+8+j*2);
+  if(c<32||c==127)return 0;
+  if(c>=0xd800&&c<0xe000){   /* a surrogate pair; a lone half cannot be named */
+   uint32_t d=j+1<chars?be16(p+10+j*2):0;
+   if(c>=0xdc00||d<0xdc00||d>=0xe000)return 0;
+   c=0x10000+((c-0xd800)<<10)+(d-0xdc00);++j;
+  }
+  n+=ns_utf8_put(name+n,c=='/'?':':c);
+ }
+ if(name[0]=='.')return 0;
+ name[n]=0;
+ return l->each(l->arg,name,type);
+}
+struct find_state{struct ns_hfs *v;const uint16_t *name;unsigned len;struct ns_file *out;int rc;};
+static int find_record(void *arg,const unsigned char *p,uint32_t bytes,uint32_t key){
+ struct find_state *f=arg;
+ uint32_t chars=be16(p+6),type=be16(p+key+2);
+ if((type!=1&&type!=2)||chars!=f->len)return 0;
+ for(unsigned j=0;j<chars;++j)if(fold(be16(p+8+j*2))!=fold(f->name[j]))return 0;
+ f->rc=record_file(f->v,p,bytes,key,f->out);return 1;
+}
+/* List the children of a folder in catalog order, names as UTF-8 (as stored: decomposed).
+ * The callback must not call back into this volume: the catalog node buffer is live. */
+int ns_hfs_list(struct ns_hfs *v,const char *path,int (*each)(void *,const char *,uint32_t),void *arg){
+ if(!v||!path||!each)return NS_ARGUMENT;
+ struct ns_file dir;int rc=ns_hfs_open(v,path,&dir);if(rc)return rc;
+ if(dir.kind!=1)return NS_NOT_FILE;
+ if(v->fat)return ns_fat_list(v,&dir,each,arg);
+ struct list_state l={each,arg};
+ return folder_walk(v,dir.id,list_record,&l);
+}
+/* One UTF-8 path component as catalog UTF-16 (':' is the on-disk '/'); returns units, or
+ * -1 for bad UTF-8 or more than 255 units. */
+static int units(const char *s,unsigned len,uint16_t *out){
+ unsigned n=0;
+ for(unsigned i=0;i<len;){
+  uint32_t c=(unsigned char)s[i++],more=0,low=0;
+  if(c>=0xf0&&c<0xf5){c&=7;more=3;low=0x10000;}else if(c>=0xe0&&c<0xf0){c&=15;more=2;low=0x800;}
+  else if(c>=0xc2&&c<0xe0){c&=31;more=1;low=0x80;}else if(c>=128)return -1;
+  while(more--){if(i>=len||((unsigned char)s[i]&0xc0)!=0x80)return -1;c=c<<6|((unsigned char)s[i++]&63);}
+  if(c<low||(c>=0xd800&&c<0xe000))return -1;
+  if(n+(c>0xffff?2u:1u)>255)return -1;
+  if(c>0xffff){c-=0x10000;out[n++]=(uint16_t)(0xd800+(c>>10));out[n++]=(uint16_t)(0xdc00+(c&1023));}
+  else out[n++]=(uint16_t)(c==':'?'/':c);
+ }
+ return (int)n;
+}
+/* Non-ASCII names are found by walking the folder and matching exactly: the catalog sorts
+ * them by Apple's full case-folding table, which a binary search here would need. */
+static int hfs_child(struct ns_hfs *v,uint32_t parent,const char *name,unsigned len,struct ns_file *out){
+ uint16_t u[255];int n=units(name,len,u);
+ if(n<0)return NS_NOT_FOUND;
+ unsigned ascii=1;for(unsigned i=0;i<len;++i)if((unsigned char)name[i]>=128)ascii=0;
+ if(ascii)return lookup(v,parent,u,(unsigned)n,out);
+ struct find_state f={v,u,(unsigned)n,out,NS_NOT_FOUND};
+ int rc=folder_walk(v,parent,find_record,&f);
+ return rc?rc:f.rc;
 }
 int ns_hfs_open(struct ns_hfs *v,const char *path,struct ns_file *out){
  if(!v||!path||!out||path[0]!='/')return NS_ARGUMENT;
@@ -266,10 +323,10 @@ int ns_hfs_open(struct ns_hfs *v,const char *path,struct ns_file *out){
  struct ns_file current={.id=2,.kind=1};unsigned total=0;
  if(v->fat)ns_fat_root(v,&current);
  while(*path){while(*path=='/')++path;if(!*path)break;const char *start=path;unsigned len=0;
-  while(*path&&*path!='/'){if((unsigned char)*path>=128)return NS_UNSUPPORTED;if(++total>4096||++len>255)return NS_ARGUMENT;++path;}
+  while(*path&&*path!='/'){if(++total>4096||++len>=NS_NAME_BYTES)return NS_ARGUMENT;++path;}
   if((len==1&&start[0]=='.')||(len==2&&start[0]=='.'&&start[1]=='.'))return NS_UNSUPPORTED;
   if(current.kind!=1)return NS_NOT_FILE;
-  int rc=v->fat?ns_fat_lookup(v,&current,start,len,&current):lookup(v,current.id,start,len,&current);if(rc)return rc;
+  int rc=v->fat?ns_fat_lookup(v,&current,start,len,&current):hfs_child(v,current.id,start,len,&current);if(rc)return rc;
   if(current.kind!=1&&*path)return NS_NOT_FILE;
  }
  *out=current;return 0;

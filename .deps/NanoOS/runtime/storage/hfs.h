@@ -3,6 +3,13 @@
 #include <stdint.h>
 #include "sftl.h"
 enum { NS_NOT_FOUND=-11, NS_NOT_FILE=-12 };
+#define NS_NAME_BYTES 766u /* 255 UTF-16 units as UTF-8, and the NUL */
+static inline unsigned ns_utf8_put(char *o,uint32_t c){
+ if(c<0x80){o[0]=(char)c;return 1;}
+ if(c<0x800){o[0]=(char)(0xc0|c>>6);o[1]=(char)(0x80|(c&63));return 2;}
+ if(c<0x10000){o[0]=(char)(0xe0|c>>12);o[1]=(char)(0x80|(c>>6&63));o[2]=(char)(0x80|(c&63));return 3;}
+ o[0]=(char)(0xf0|c>>18);o[1]=(char)(0x80|(c>>12&63));o[2]=(char)(0x80|(c>>6&63));o[3]=(char)(0x80|(c&63));return 4;
+}
 typedef int (*ns_bytes_read)(void *,uint64_t,void *,uint32_t);
 struct ns_extent {uint32_t start,count;};
 struct ns_fork {uint64_t size;uint32_t blocks,id;uint8_t type;struct ns_extent extent[8];};
@@ -18,13 +25,14 @@ struct ns_hfs {
 };
 struct ns_file {uint32_t id,kind;struct ns_fork fork;};
 /* Workspace: two separate32768byte node buffers. Read-only HFS+ parser.
- * Initial path API accepts ASCII names and ASCII case folding. Unicode path
- * normalization/hard links/symlinks and filesystem writes are unsupported. */
+ * Paths are UTF-8 with ASCII case folding: a non-ASCII letter matches only as ns_hfs_list
+ * gives it (no Unicode case folding or normalization). Hard links, symlinks and filesystem
+ * writes are unsupported. */
 int ns_hfs_mount(struct ns_hfs *,ns_bytes_read,void *,uint64_t volume_offset,
                  uint64_t volume_bytes,unsigned char *catalog_node,unsigned char *extent_node);
 int ns_hfs_open(struct ns_hfs *,const char *absolute_path,struct ns_file *);
 /* Calls each(arg,name,kind) for every child of a folder (kind 1 folder, 2 file),
- * ASCII names only, until it returns nonzero. */
+ * names as UTF-8 (at most NS_NAME_BYTES with the NUL), until it returns nonzero. */
 int ns_hfs_list(struct ns_hfs *,const char *folder,int (*each)(void *,const char *,uint32_t),void *);
 int ns_hfs_pread(struct ns_hfs *,const struct ns_file *,uint64_t offset,
                  void *,uint32_t length,uint32_t *done);

@@ -55,6 +55,9 @@ Rules for this repo:
   `NANO_SMC_STRICT_ALL`, `NANO_SMC_STRICT_NONE`, unai dithering and auto frameskip defines.
 
 ### Storage and the Arcade app
+- **Accented and non-Latin file names** (`hfs.c`, `fat.c`): paths are UTF-8, and HFS+ and FAT32
+  list and open such names (before, both skipped them). Only ASCII letters ignore case. Needs the
+  kernel, front end and cores rebuilt together for the change to apply everywhere.
 - **"No games until restart" fix** (`.deps/NanoOS/runtime/storage/mount.c`, 75b6611): after a big
   copy from a Mac, the iPod firmware can reuse its old checkpoint (index) block for new data before
   writing the next checkpoint. The reader stopped with `mount rc -8` (stage 4, replay). It now

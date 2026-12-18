@@ -91,11 +91,26 @@ static int short_name(const unsigned char *d,char *out){
  }
  out[n]=0;return n!=0;
 }
+/* A long name as UTF-8; 0 for one that cannot be named (control letter, lone surrogate,
+ * over 255 units). */
+static int long_name(const uint16_t *w,char *out){
+ unsigned n=0,i=0;
+ for(;w[i];++i){
+  uint32_t c=w[i];
+  if(i>=255||c<32||c==127)return 0;
+  if(c>=0xd800&&c<0xe000){
+   if(c>=0xdc00||w[i+1]<0xdc00||w[i+1]>=0xe000)return 0;
+   c=0x10000+((c-0xd800)<<10)+(w[++i]-0xdc00);
+  }
+  n+=ns_utf8_put(out+n,c);
+ }
+ out[n]=0;return n!=0;
+}
 /* Walks a folder. With want, finds that name (either form) into out; else lists to each. */
 static int scan(struct ns_hfs *v,uint32_t cluster,const char *want,unsigned len,struct ns_file *out,
                 int (*each)(void *,const char *,uint32_t),void *arg){
  static const unsigned char at[13]={1,3,5,7,9,14,16,18,20,22,24,28,30};
- char name[261],brief[14];unsigned expect=0,sum=0,seen=0,steps=0;int ok=0;
+ uint16_t wide[261];char name[NS_NAME_BYTES+32],brief[14];unsigned expect=0,sum=0,seen=0,steps=0;int ok=0;
  while(cluster){
   if(++steps>v->blocks)return NS_FORMAT;
   for(uint32_t done=0;done<v->block_size;){
@@ -110,12 +125,12 @@ static int scan(struct ns_hfs *v,uint32_t cluster,const char *want,unsigned len,
     if(d[0]==0xe5){expect=0;ok=0;continue;}
     if((d[11]&0x3f)==0x0f){   /* long-name piece: last first, 13 UTF-16 units each */
      unsigned k=d[0]&0x1f;
-     if(d[0]&0x40){ok=k>=1&&k<=20;expect=k;sum=d[13];name[ok?k*13:0]=0;}
+     if(d[0]&0x40){ok=k>=1&&k<=20;expect=k;sum=d[13];wide[ok?k*13:0]=0;}
      else if(!ok||k!=expect||d[13]!=sum)ok=0;
      if(!ok||!k){ok=0;continue;}
-     for(unsigned j=0;j<13;++j){uint32_t c=le16(d+at[j]);char *q=name+(k-1)*13+j;
-      if(!c){*q=0;break;}
-      *q=c>=32&&c<=126?(char)c:(char)1;   /* 1: a letter this API cannot name */
+     for(unsigned j=0;j<13;++j){uint32_t c=le16(d+at[j]);
+      wide[(k-1)*13+j]=(uint16_t)c;
+      if(!c)break;
      }
      expect=k-1;continue;
     }
@@ -123,7 +138,7 @@ static int scan(struct ns_hfs *v,uint32_t cluster,const char *want,unsigned len,
     if(d[11]&8)continue;   /* volume label */
     if(lfn){unsigned s=0;for(unsigned j=0;j<11;++j)s=(((s&1)<<7)+(s>>1)+d[j])&255;if(s!=sum)lfn=0;}
     int brief_ok=short_name(d,brief);
-    if(lfn)for(const char *q=name;*q;++q)if(*q==1){lfn=-1;break;}
+    if(lfn&&!long_name(wide,name))lfn=-1;
     uint32_t kind=d[11]&16?1:2,first=(le16(d+20)&0x0fffu)<<16|le16(d+26);
     if(!want){
      const char *s=lfn>0?name:lfn==0&&brief_ok?brief:0;
