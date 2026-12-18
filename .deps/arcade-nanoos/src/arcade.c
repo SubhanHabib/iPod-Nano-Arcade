@@ -167,6 +167,8 @@ static char toast[64];
 static int mount_rc;
 static int ro_mount;   /* mounted read-only (reused-block or recovered mount): saves fail until a restart */
 static char disk_diag[64];   /* disk_check */
+static char disk_probe[900]; /* a failed mount's report lines (test build) */
+#define ARCADE_TEST_TAG "Test build 2"
 static uint32_t toast_until;
 
 static int ci_cmp(const char *a, const char *b) {
@@ -347,6 +349,22 @@ static void home(void) {
     }
     if (k & 1) y += 69;
     if (disk_diag[0]) { if (drawing) text_c(&F10, 120, y + 2, disk_diag, GREY, 0); y += 20; }
+    if (disk_probe[0]) {
+        if (drawing) text(&F13B, 10, y + 4, "Disk report - send a photo", 0xffffff, 0);
+        y += 22;
+        const char *l = disk_probe;
+        while (*l) {
+            char line[48]; unsigned n = 0;
+            while (l[n] && l[n] != '\n' && n < sizeof line - 1) { line[n] = l[n]; ++n; }
+            line[n] = 0;
+            if (drawing) text(&F13B, 10, y + 2, line, 0xffffff, 0);
+            y += 18;
+            l += n; while (*l && *l != '\n') ++l; if (*l) ++l;
+        }
+        y += 6;
+    }
+    if (drawing) text_c(&F10, 120, y + 2, ARCADE_TEST_TAG, GREY, 0);
+    y += 18;
     content_h[S_HOME] = y + s + 4 - 44;
     noclip();
     if (drawing) fill(0, 0, UW, 44, BG);
@@ -772,7 +790,10 @@ static char *put_i(char *p, int32_t v) {
 }
 static char *put_s(char *p, const char *s) { while (*s) *p++ = *s++; *p = 0; return p; }
 static void disk_check(void) {
-    disk_diag[0] = 0;
+    disk_diag[0] = 0; disk_probe[0] = 0;
+#ifndef NANO_EMU_FILES_ADDR
+    if (mount_rc || !ngames) nano_fs_probe_text(disk_probe, sizeof disk_probe);
+#endif
     if (!mount_rc && ngames) return;
     uint32_t d[12]; memset(d, 0, sizeof d);
 #ifndef NANO_EMU_FILES_ADDR

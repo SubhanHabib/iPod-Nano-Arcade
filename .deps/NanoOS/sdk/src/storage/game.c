@@ -35,21 +35,17 @@ int ns_game_mount_from(struct ns_game *g,const void *handoff,const struct ns_mou
  ns_sftl_index(&g->mount.map,g->order,NS_GAME_UPDATES);
  rc=ns_disk_init(&g->disk,&g->mount.map,ns_mount_page_read,&g->mount,g->cache,g->cache_record);if(rc)return rc;
  rc=ns_disk_set_cache(&g->disk,g->cache,g->cache_record,16u);if(rc)return rc;
- uint64_t prefix=(uint64_t)0xc040<<12,size=(uint64_t)g->mount.map.sectors<<12,off,bytes;
- if(size<=prefix)return NS_FORMAT;
- rc=ns_partition_hfs(read_bytes,g,prefix,size-prefix,&off,&bytes);
- /* Other chips may place the visible disk elsewhere: search 256 KB steps up to 1 GB. */
- for(uint64_t p=0;rc&&rc!=NS_TIMEOUT&&p<((uint64_t)1<<30)&&p<size;p+=(uint64_t)1<<18){
-  if(p==prefix)continue;
-  unsigned char h[2];if(read_bytes(g,p,h,2))continue;
-  if(h[0]!=0x45||h[1]!=0x52)continue;
-  rc=ns_partition_hfs(read_bytes,g,p,size-p,&off,&bytes);if(!rc)prefix=p;
- }
+ uint64_t prefix=0,size=(uint64_t)g->mount.map.sectors<<12,off=0,bytes=0;
+ rc=ns_partition_find(read_bytes,g,size,&prefix,&off,&bytes);
  g->part_prefix=(uint32_t)(prefix>>12);g->part_rc=rc;
  if(rc)return rc;
- rc=ns_hfs_mount(&g->fs,read_bytes,g,off,bytes,g->cat,g->ext);if(rc)return rc;
+ g->volume_sector=(uint32_t)(off>>12);
+ rc=ns_hfs_mount(&g->fs,read_bytes,g,off,bytes,g->cat,g->ext);g->fs_rc=rc;if(rc)return rc;
  g->mount_us=ri.usec?ri.usec(ri.opaque)-began:0;
  g->mounted=1;return 0;
+}
+int ns_game_peek(struct ns_game *g,uint32_t sector,uint32_t at,void *out,uint32_t n){
+ return g&&g->disk.map?read_bytes(g,((uint64_t)sector<<12)+at,out,n):NS_NOT_READY;
 }
 int ns_game_open(struct ns_game *g,const char *path,struct ns_file *file){
  if(!g||!g->mounted)return NS_NOT_READY;

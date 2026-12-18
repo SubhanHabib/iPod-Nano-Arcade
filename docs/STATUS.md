@@ -11,7 +11,7 @@ Last updated: 2026-12-18
 | Branch | What it is |
 |---|---|
 | `claude/project-thread-62xf5v` | **Active development branch.** Everything below is on it. |
-| `main` | The v1.0 source plus one docs cleanup (a88e33e). 27 commits behind the active branch; a fast-forward merge is possible, not done yet. |
+| `main` | v1.0 plus 47f2981 (2026-12-18: NanoOS storage FAT support, mount fixes for the 16GB disk error, Arcade library paths). The active branch has merged main; main does not have the active branch's work yet. |
 | tag `v1.0` (4b9d214) | Released 2026-12-11. `dist/arcade-1.0.zip` and `dist/arcade-beta-1.0.zip`. |
 
 Rules for this repo:
@@ -83,11 +83,10 @@ Mac uses arm-none-eabi-gcc 12.3.1 (STM32CubeCLT); builds made with GCC 16 do not
 1. **Gran Turismo race start**: see above. Next step depends on whether the race appears with
    strict SMC off. If it does, make "no strict SMC for GT" the default (drop it from
    `drc_smc_strict_db`). If not, compare the dynarec against the interpreter at the race load.
-2. **16GB unit, disk error that a restart does not clear** (reported by a user on v1.0): Debug line
-   `mount rc -8 st 1.0`, i.e. stage 1 (finding the context block at the end of the flash), not the
-   stage 4 case fixed above. Block 1063 has 22 written pages while `context()` in `mount.c` only checks
-   pages 0-5; block 1062 reads back with an error. Probably the firmware appends newer context copies
-   further into the block. Not fixed on this branch; another agent may have a fix to compare.
+2. **16GB unit, disk error that a restart does not clear** (v1.0 user, Debug line `mount rc -8 st 1.0`):
+   addressed on `main` by 47f2981 (context search and log replay for the 1064x256 layout, host test
+   `test_mount_1064.c`, which passes here) and merged into the active branch. Not yet tested on the
+   iPod or released. That commit also adds FAT support (`fat.c`; `test_fat.py` needs mtools).
 3. The "No games" fix is not in the stable app or in a release yet.
 4. `/Data/PS1/debug.log` stays empty on the device.
 5. Not yet confirmed on the iPod: tilt steering after rotating mid-game, Donkey Kong 64.

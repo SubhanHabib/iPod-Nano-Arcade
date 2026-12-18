@@ -19,6 +19,8 @@ void nano_fs_root(uint32_t out[4]);
 void nano_fs_record(uint32_t out[16]);
 void nano_fs_lasterr(uint32_t out[8]);
 void nano_fs_more(uint32_t out[12]);
+/* A failed mount's report as short lines for the screen; returns the length. */
+int nano_fs_probe_text(char *out, unsigned cap);
 
 /* Open a read-only file by HFS+ path (e.g., "/Apps/Data/Shmup/data/config.cfg"). */
 nano_file_t *nano_fs_open(const char *path);

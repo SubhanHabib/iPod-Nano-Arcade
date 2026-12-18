@@ -1,6 +1,7 @@
 /* Independent implementation of Apple's public TN1150 on-disk format.
  * All disk values are decoded bytewise; no packed/unaligned native loads. */
 #include "hfs.h"
+#include "fat.h"
 static uint32_t be16(const unsigned char *p){return (uint32_t)p[0]<<8|p[1];}
 static uint32_t be32(const unsigned char *p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 static uint64_t be64(const unsigned char *p){return (uint64_t)be32(p)<<32|be32(p+4);}
@@ -69,7 +70,10 @@ static int fork_position(struct ns_hfs *v,const struct ns_fork *f,uint64_t off,u
  uint32_t logical=(uint32_t)(off>>v->shift),within=(uint32_t)off&(v->block_size-1),base=0;struct ns_extent e[8];
  for(unsigned k=0;k<8;++k)e[k]=f->extent[k];
  uint32_t count=0;for(unsigned k=0;k<8;++k)count+=e[k].count;
- if(logical>=count){if(f->id==3)return NS_UNSUPPORTED;
+ if(logical>=count&&v->fat){int rc=ns_fat_extent(v,f,logical,e);if(rc)return rc;
+  for(unsigned k=1;k<8;++k)e[k]=(struct ns_extent){0,0};
+  base=logical;
+ }else if(logical>=count){if(f->id==3)return NS_UNSUPPORTED;
   int rc=find_overflow(v,f,logical,e,&base);if(rc)return rc;
  }
  unsigned k=0;for(;k<8;++k){if(logical-base<e[k].count)break;base+=e[k].count;}
@@ -108,7 +112,13 @@ int ns_hfs_mount(struct ns_hfs *v,ns_bytes_read read,void *opaque,uint64_t offse
  if(!v)return NS_ARGUMENT;
  *v=(struct ns_hfs){0};
  if(!read||!cat||!ext||cat==ext||bytes<1536||offset>UINT64_MAX-bytes)return NS_ARGUMENT;
- unsigned char b[512];int rc=read(opaque,offset+1024,b,512);if(rc)return rc;
+ unsigned char b[512];int rc=read(opaque,offset,b,512);if(rc)return rc;
+ if(ns_fat_boot(b)){
+  v->read=read;v->opaque=opaque;v->cat_node=cat;v->ext_node=ext;
+  rc=ns_fat_mount(v,b,offset,bytes);if(rc)return rc;
+  v->mounted=1;return 0;
+ }
+ rc=read(opaque,offset+1024,b,512);if(rc)return rc;
  uint32_t sig=be16(b),version=be16(b+2),block=be32(b+40),blocks=be32(b+44);
  if(!((sig==0x482b&&version==4)||(sig==0x4858&&version==5)))return NS_UNSUPPORTED;
  if(block<512||block>0x100000u||(block&(block-1))||!blocks||(uint64_t)blocks*block>bytes)return NS_FORMAT;
@@ -123,7 +133,9 @@ int ns_hfs_mount(struct ns_hfs *v,ns_bytes_read read,void *opaque,uint64_t offse
  if(sig==0x4858)return NS_UNSUPPORTED;
  v->mounted=1;return 0;
 }
-static unsigned fold(unsigned c){return c>='A'&&c<='Z'?c+32:c;}
+/* TN1150 sorts a NUL after every other character: a Mac's hidden "\0\0\0\0HFS+ Private Data"
+ * is the root's last entry, and reading it as the first sends the search the wrong way. */
+static unsigned fold(unsigned c){return c>='A'&&c<='Z'?c+32:c?c:0xffffu;}
 static int read_cat_node(struct ns_hfs *v,uint32_t index,uint32_t *count){
  const struct ns_tree *t=&v->cat_tree;
  if(!index||index>=t->nodes)return NS_FORMAT;
@@ -207,6 +219,7 @@ int ns_hfs_list(struct ns_hfs *v,const char *path,int (*each)(void *,const char 
  if(!v||!path||!each)return NS_ARGUMENT;
  struct ns_file dir;int rc=ns_hfs_open(v,path,&dir);if(rc)return rc;
  if(dir.kind!=1)return NS_NOT_FILE;
+ if(v->fat)return ns_fat_list(v,&dir,each,arg);
  uint32_t node=v->cat_tree.root,steps=0,count=0;
  if(!node)return NS_NOT_FOUND;
  for(;;){if(++steps>v->cat_tree.nodes)return NS_FORMAT;
@@ -251,11 +264,12 @@ int ns_hfs_open(struct ns_hfs *v,const char *path,struct ns_file *out){
  if(!v||!path||!out||path[0]!='/')return NS_ARGUMENT;
  if(!v->mounted)return NS_NOT_READY;
  struct ns_file current={.id=2,.kind=1};unsigned total=0;
+ if(v->fat)ns_fat_root(v,&current);
  while(*path){while(*path=='/')++path;if(!*path)break;const char *start=path;unsigned len=0;
   while(*path&&*path!='/'){if((unsigned char)*path>=128)return NS_UNSUPPORTED;if(++total>4096||++len>255)return NS_ARGUMENT;++path;}
   if((len==1&&start[0]=='.')||(len==2&&start[0]=='.'&&start[1]=='.'))return NS_UNSUPPORTED;
   if(current.kind!=1)return NS_NOT_FILE;
-  int rc=lookup(v,current.id,start,len,&current);if(rc)return rc;
+  int rc=v->fat?ns_fat_lookup(v,&current,start,len,&current):lookup(v,current.id,start,len,&current);if(rc)return rc;
   if(current.kind!=1&&*path)return NS_NOT_FILE;
  }
  *out=current;return 0;

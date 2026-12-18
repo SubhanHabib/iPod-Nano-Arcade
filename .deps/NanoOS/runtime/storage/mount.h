@@ -38,8 +38,7 @@ struct ns_mount {
  uint32_t cp_sectors,root_index,root_fail_rc,root_fail_detail; /* diagnostics */
  uint32_t stage_us[6]; /* time spent in context, survey, load_root, replay, (unused), total */
 };
-/* Fixed N31 geometry:2088physical blocks,2084SFTL blocks; the reserved tail
- * is accepted only with0x08240824 in both context-body copies.
+/* The SFTL block count comes from the context header (2084 on most 2088-block parts).
  * Workspace sizes: mask/states2088bytes each,
  * first_gen/key2088words each, data4096words, records16words.
  * run/update workspace capacities are explicit and never silently truncated. */
@@ -55,4 +54,19 @@ int ns_mount_n31_recover(struct ns_mount *,const struct ns_mount_io *,uint8_t *m
  uint8_t *states,uint32_t *first_gen,uint32_t *first_key,uint32_t *data,uint32_t *record,
  struct ns_run *,uint32_t run_capacity,struct ns_update *,uint32_t update_capacity,uint32_t budget_us);
 int ns_mount_page_read(void *,uint32_t ce,uint32_t row,void *,uint32_t *);
+/* 1064 x 256-page chips (every nano 7G is 16 GB; some have this flash part instead of the
+ * 2088 x 128 one): report of the last mount attempt, for a photo of the screen. */
+#define NS_PROBE_MAX 4
+struct ns_probe_block { uint16_t block,written; uint32_t tag0; };
+struct ns_probe {
+ uint32_t active,reads,blocks_seen,pick_block,pick_last,pick_gen,fail_page,fail_why,fail_word;
+ uint32_t hdr_first,hdr_page,hdr_word;      /* sizes (VFL<<16|FTL): first header, newest change */
+ uint32_t mask_diff,odd,retried;            /* log pages after the body: changed bits, unknown pages */
+ int32_t first_rc;uint32_t first_stage,first_detail; /* attempt with the full log, when the body alone was tried too */
+ struct ns_probe_block b[NS_PROBE_MAX];
+ char log[49];                              /* context pages in order: H header, 0-3 bank mask, ? other */
+ /* First failure after the context stage. */
+ uint32_t snapped,fault,ce,row,count,rec[16],data[4];int32_t fault_rc;int8_t by_count[4];
+};
+extern struct ns_probe ns_probe;
 #endif

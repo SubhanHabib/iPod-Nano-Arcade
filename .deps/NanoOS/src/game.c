@@ -365,7 +365,7 @@ static int asset_game_boot(void) {
     uint32_t order[U];
 #define NB14_RUNS 8192u      /* v14 */
 #define NB14_UPDATES 65536u
-#define NB_RUNS 65536u       /* chain loads: the SDK's capacities (game.h), for the 16 GB layout too */
+#define NB_RUNS 65536u       /* chain loads: the SDK's capacities (game.h), for the 256-page part too */
 #define NB_UPDATES 131072u
 struct nand_boot_ws14 { NB_WS_FIELDS(NB14_RUNS, NB14_UPDATES) };
 struct nand_boot_ws { NB_WS_FIELDS(NB_RUNS, NB_UPDATES) };
@@ -453,7 +453,7 @@ static int nand_mount_ws14(void) {
     return NB_MOUNT(ws, NB14_RUNS, NB14_UPDATES, 1);
 }
 /* Chain-load mount (game_load_path), loading an NGM1 executable into MM_GAME (up to 10 MiB)
- * through NB_WS_ADDR. Any geometry the SDK mounts (ns_geometry_set: the 8 GB N31 2088 x 128
+ * through NB_WS_ADDR. Any geometry the SDK mounts (ns_geometry_set: the N31 2088 x 128
  * and the 256-page layouts): v14 refused everything but N31 here (line 390), so chain loads
  * failed on the device. The first good geometry is kept; a later probe that disagrees is
  * retried once. The handoff is published only where v14 would have published one: N31, with
@@ -489,17 +489,9 @@ static int nand_game_boot(const char *want) {
     if (!nand_mount_ws()) return 0;
     struct nand_boot_ws *ws = (struct nand_boot_ws *)(uintptr_t)NB_WS_ADDR;
     if (ns_disk_init(&ws->disk, &ws->mount.map, ns_mount_page_read, &ws->mount, ws->cache, ws->cache_record)) return game_fail(__LINE__);
-    uint64_t prefix = (uint64_t)0xc040u << 12;
     uint64_t size_bytes = (uint64_t)ws->mount.map.sectors << 12;
-    uint64_t off = 0, bytes = 0;
-    if (size_bytes <= prefix) return game_fail(__LINE__);
-    int prc = ns_partition_hfs(nb_read_bytes, ws, prefix, size_bytes - prefix, &off, &bytes);
-    /* other chips may place the visible disk elsewhere: search 256 KB steps up to 1 GB (as the SDK) */
-    for (uint64_t q = 0; prc && q < ((uint64_t)1 << 30) && q < size_bytes; q += (uint64_t)1 << 18) {
-        unsigned char h[2];
-        if (q == prefix || nb_read_bytes(ws, q, h, 2) || h[0] != 0x45 || h[1] != 0x52) continue;
-        prc = ns_partition_hfs(nb_read_bytes, ws, q, size_bytes - q, &off, &bytes);
-    }
+    uint64_t prefix = 0, off = 0, bytes = 0;
+    int prc = ns_partition_find(nb_read_bytes, ws, size_bytes, &prefix, &off, &bytes);
     if (prc) return game_fail(__LINE__);
     if (ns_hfs_mount(&ws->fs, nb_read_bytes, ws, off, bytes, ws->cat, ws->ext)) return game_fail(__LINE__);
 

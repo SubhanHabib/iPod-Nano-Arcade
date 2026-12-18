@@ -22,8 +22,8 @@ struct ns_sftl {
     const uint32_t *order;
     uint32_t order_n;
 };
-/* Flash geometry. Default N31 (8 GB nano): 2088 blocks x 128 pages, VBA block shift 11.
- * 16 GB nano: 1064 blocks x 256 pages, shift 12. Set before mounting. */
+/* Flash geometry. Every nano 7G is 16 GB, with one of two flash parts. Default N31: 2088 blocks x 128 pages, VBA block shift 11.
+ * Other part: 1064 blocks x 256 pages, shift 12. Set before mounting. */
 struct ns_geometry { uint32_t blocks, data_blocks, pages, page_bits, vshift; };
 extern struct ns_geometry ns_geo;
 int ns_geometry_set(uint32_t blocks, uint32_t pages);
