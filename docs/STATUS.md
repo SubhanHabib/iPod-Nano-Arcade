@@ -4,14 +4,14 @@ The living context file for anyone (person or agent) picking up work on Arcade. 
 update it in the same commit as any change that moves a feature, fixes a bug, changes what is on
 the test iPod, or opens a new problem. Newest facts win; delete what is no longer true.
 
-Last updated: 2026-12-16
+Last updated: 2026-12-18
 
 ## Where the work is
 
 | Branch | What it is |
 |---|---|
 | `claude/project-thread-62xf5v` | **Active development branch.** Everything below is on it. |
-| `main` | The v1.0 source. 26 commits behind the active branch; not merged yet. |
+| `main` | The v1.0 source plus one docs cleanup (a88e33e). 27 commits behind the active branch; a fast-forward merge is possible, not done yet. |
 | tag `v1.0` (4b9d214) | Released 2026-12-11. `dist/arcade-1.0.zip` and `dist/arcade-beta-1.0.zip`. |
 
 Rules for this repo:
