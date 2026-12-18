@@ -96,9 +96,12 @@ Installed builds (Arcade Beta, 2026-12-12 22:53): front end 63dc6816, kernel 36e
 (built with `GLUEFLAGS=-DNANO_SMC_STRICT_NONE`), N64 e8097824. sha1s depend on the compiler: this
 Mac uses arm-none-eabi-gcc 12.3.1 (STM32CubeCLT); builds made with GCC 16 do not match byte for byte.
 
-Test build waiting to be installed (2026-12-18): `dist/arcade-beta-roms-test1.zip`, staged in
-`build/stage-beta` (front end, kernel and the seven cartridge cores; own-name ROMs). Install with
-`tools/deploy.sh beta`. Not yet on the iPod.
+Own-name ROM build installed 2026-12-18 21:13 on **both** apps (front end, kernel, seven cartridge
+cores; sha1s: beta front end 2e8177d0, kernel 06b4afd6). Replaced files are `.prev-20261218-211348`
+(Arcade) and `-211349` (Beta). Before this, stable had "Test build 8" (2026-12-17, built in another
+chat), not v1.0. The 29 numbered-slot games were renamed to their `library.txt` titles in each
+console folder (`Genesis/Game.md`, a copy of Sonic 1, is now `.prev-20261218-211356`); undo with
+`build/undo-rename-20261218-211356.sh` (on the owner's Mac, iPod mounted). Not yet tried on the device.
 
 ## Open issues
 
