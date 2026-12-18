@@ -55,38 +55,52 @@ To update, do the same again. Your settings and games stay.
 
 Copy your games onto the iPod's drive, into the folder for each console. Create the folder if it isn't there.
 
-| Console | Folder | How |
+| Console | Folder | Files |
 |---|---|---|
-| N64 | `Data/N64` | Drop in `.z64`, `.v64` or `.n64` files |
-| PS1 | `Data/PS1` | Drop in `.cue` files with their `.bin` files, or one folder per game |
-| Master System | `Data/MasterSystem` | Drop in `.sms` files |
-| Game Gear | `Data/GameGear` | Drop in `.gg` files |
-| SNES | `Data/SNES` | `Games/00/cart.sfc`, `Games/01/cart.sfc` … (up to 12) |
-| NES | `Data/NES` | `Games/00/cart.bin` … (up to 12) |
-| GBA | `Data/Advance` | `Games/00/cart.bin` … (up to 8) |
-| GB / GBC | `Data/GameBoy` | `Games/00/cart.bin` … (up to 32) |
-| Genesis | `Data/Genesis` | `Games/00/cart.bin` … (up to 6) |
+| SNES | `Data/SNES` | `.sfc`, `.smc` |
+| NES | `Data/NES` | `.nes` |
+| GBA | `Data/Advance` | `.gba` |
+| GB / GBC | `Data/GameBoy` | `.gb`, `.gbc` |
+| Genesis | `Data/Genesis` | `.md`, `.gen`, `.bin` |
+| Master System | `Data/MasterSystem` | `.sms` |
+| Game Gear | `Data/GameGear` | `.gg` |
+| N64 | `Data/N64` | `.z64`, `.v64`, `.n64` |
+| PS1 | `Data/PS1` | `.cue` with its `.bin` files, or one folder per game |
 
-For N64, PS1, Master System and Game Gear, the file name is the name you see in Arcade. For the others, put each game in its own numbered folder. Arcade reads the name from the game itself. To pick your own names, add a `library.txt` next to the `Games` folder with one name per line, in folder order.
+Just drop the files in. The file name (without the extension) is the name you see in Arcade, so `Data/Genesis/Sonic The Hedgehog USA, Europe.md` shows as “Sonic The Hedgehog USA, Europe”. Files can also sit in a folder inside the console's folder (one level deep; for N64, directly in `Data/N64` only). Up to 200 games a console (40 for PS1 and N64).
 
-Use plain, unzipped game files. PS1 games need to be single-track BIN/CUE.
+- Accented names work; Arcade shows them without the accents. Other alphabets show as `?`. PS1 and N64 names must use plain English letters for now
+- Use plain, unzipped game files. Interleaved `.smd` Genesis files don't work. PS1 games need to be single-track BIN/CUE
+- If Arcade finds no games, scroll down: it lists what it sees in your `Data` folders
+
+### Game Boy battery saves
+
+For a game under its own name, saving needs a save file beside it: same name, ending `.sav`, exactly 32 KB of zeroes. Arcade never creates or resizes files. On a Mac or Linux:
+
+```sh
+dd if=/dev/zero of="/Volumes/iPod/Data/GameBoy/Tetris.sav" bs=32768 count=1
+```
+
+A `.sav` from another emulator is left untouched and isn't loaded.
+
+### Numbered folders
+
+The older layout still works: `Games/00/cart.bin`, `Games/01/cart.bin` … (`cart.sfc` for SNES) in the console's folder, up to 12 for SNES and NES, 8 for GBA, 32 for GB and 6 for Genesis. Arcade reads each name from the game itself, or from a `library.txt` next to the `Games` folder with one name per line, in folder order. A Game Boy save here is `save.bin` next to `cart.bin`.
 
 Here's what it looks like with a few games:
 
 ```
 iPod/
 └── Data/
-    ├── N64/
-    │   └── Mario Kart 64.z64
-    ├── PS1/
-    │   └── Crash Bandicoot/
-    │       ├── Crash Bandicoot.cue
-    │       └── Crash Bandicoot.bin
-    └── Advance/
-        ├── library.txt
-        └── Games/
-            ├── 00/cart.bin
-            └── 01/cart.bin
+    ├── Genesis/
+    │   └── Sonic The Hedgehog USA, Europe.md
+    ├── GameBoy/
+    │   ├── Tetris.gb
+    │   └── Tetris.sav
+    └── PS1/
+        └── Crash Bandicoot/
+            ├── Crash Bandicoot.cue
+            └── Crash Bandicoot.bin
 ```
 
 ## Playing

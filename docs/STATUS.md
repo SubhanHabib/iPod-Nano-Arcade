@@ -64,6 +64,13 @@ Rules for this repo:
   replays that block like other reused blocks and mounts the disk read-only. Only the current root
   block is still fatal. Host test in `test_mount.c` covers it. Needs kernel and front end rebuilt
   (the kernel hands its mount to apps).
+- **ROMs under their own names** (`library.h`): every `Data/<console>` folder and its direct
+  subfolders (not `Games`) is scanned: `.gb .gbc`, `.gba`, `.md .gen .bin`, `.nes`, `.sfc .smc`,
+  `.sms .gg .sg`, any letter case. The name shown is the file name without the extension, accents
+  dropped for the ASCII fonts, `?` for other scripts. `Games/NN` slots and `library.txt` work as
+  before. Limits: 200 loose files a console (PS1 and N64 stay at 40, ASCII names only, N64 top
+  folder only), 1024 games, 255 bytes of path. Interleaved `.smd` is not supported.
+- **0 games:** the disk report now starts with what `Data` and each console folder hold.
 - `nano_fs_read_only()` in the SDK. Arcade shows "Saving off until you restart the iPod" when the
   mount is read-only, and Rescan now retries a failed mount.
 - Author credit: "by NotSoConceptual" on the start screen, "Arcade 1.0 by NotSoConceptual" at the
@@ -102,11 +109,10 @@ Mac uses arm-none-eabi-gcc 12.3.1 (STM32CubeCLT); builds made with GCC 16 do not
    `/Data/NES/Games/00/cart.bin` and `/Data/MasterSystem/<name>.sms` opens and lists correctly
    through partition.c/hfs.c/fat.c (any letter case); a missing `/Data/GameGear` gives the same
    `L 1/1` pattern. So FAT lookup works; the tester's files are not where or named as expected.
-   Layouts that give the tester's exact `0 games L 1/1 rc -1` (host mirror of the stable scan):
-   loose ROMs (`Data/GameBoy/Pokemon.gb`, `Data/NES/Mario.nes`), zipped ROMs, any name with a
-   non-ASCII letter (`Pokémon.sms`, `Ys™.sms`: fat.c and hfs.c skip such names entirely), games two
-   folders deep, a `Data` folder inside another folder, or empty folders. The report's NAND lines
-   (blk, hdr, root, mask, H...) describe the flash map, not files, so they can't tell these apart.
+   Layouts that gave the tester's exact `0 games L 1/1 rc -1` on build 8: loose GB/NES ROMs,
+   zipped ROMs, non-ASCII names, games two folders deep, `Data` inside another folder, or empty
+   folders. Loose ROMs and non-ASCII names now work (not yet on the iPod); for the rest, the new
+   disk report lists what is in `Data`, so ask the tester for a photo of it.
 3. The "No games" fix is not in the stable app or in a release yet.
 4. `/Data/PS1/debug.log` stays empty on the device.
 5. Not yet confirmed on the iPod: tilt steering after rotating mid-game, Donkey Kong 64.

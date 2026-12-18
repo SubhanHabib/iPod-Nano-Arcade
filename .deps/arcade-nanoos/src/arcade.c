@@ -167,7 +167,7 @@ static char toast[64];
 static int mount_rc;
 static int ro_mount;   /* mounted read-only (reused-block or recovered mount): saves fail until a restart */
 static char disk_diag[64];   /* disk_check */
-static char disk_probe[900]; /* a failed mount's report lines (test build) */
+static char disk_probe[2600]; /* no games: what /Data holds; then the mount report (test build) */
 #define ARCADE_TEST_TAG "Test build 2"
 static uint32_t toast_until;
 
@@ -177,9 +177,10 @@ static int ci_cmp(const char *a, const char *b) {
         if (x != y || !x) return x - y;
     }
 }
+static uint32_t list_seq[MAXGAMES];   /* seq_of per game, for the Recent order (build_list) */
 static int before(int a, int b) {   /* list order */
     if (sv.sort == 1) {
-        uint32_t sa = seq_of(&games[a]), sb = seq_of(&games[b]);
+        uint32_t sa = list_seq[a], sb = list_seq[b];
         if (sa != sb) return sa > sb;
     }
     return ci_cmp(games[a].name, games[b].name) < 0;
@@ -196,6 +197,7 @@ static void build_list(void) {
     for (int i = 0; i < ngames; ++i) {
         if (list_con >= 0 && games[i].con != list_con) continue;
         if (sv.sort == 2 && !fav_of(&games[i])) continue;
+        if (sv.sort == 1) list_seq[i] = seq_of(&games[i]);
         int j = norder++;
         while (j > 0 && before(i, order[j - 1])) { order[j] = order[j - 1]; --j; }
         order[j] = i;
@@ -789,10 +791,59 @@ static char *put_i(char *p, int32_t v) {
     *p = 0; return p;
 }
 static char *put_s(char *p, const char *s) { while (*s) *p++ = *s++; *p = 0; return p; }
+/* No games: what /Data and each console folder hold, so a photo shows where the files went.
+ * Lines short enough for the screen (long names keep their start and extension). */
+#define LIST_LINES 6
+struct dir_list { char line[LIST_LINES][34]; unsigned n; };
+static int list_entry(void *arg, const char *name, int is_dir) {
+    struct dir_list *d = (struct dir_list *)arg;
+    if (name[0] == '.') return 0;
+    char t[240];
+    display_name(t, name, strlen(name), sizeof t - 1);
+    if (is_dir) strcat(t, "/");
+    for (unsigned i = 0; i < d->n && i < LIST_LINES; ++i)   /* NanoEmu lists a folder once per file */
+        if (!strcmp(d->line[i] + 1, t)) return 0;
+    if (d->n < LIST_LINES) {
+        size_t k = strlen(t);
+        char *o = d->line[d->n];
+        *o++ = ' ';
+        if (k < 30) memcpy(o, t, k + 1);
+        else { memcpy(o, t, 18); o[18] = '\x05'; memcpy(o + 19, t + k - 10, 11); }
+    }
+    ++d->n;
+    return 0;
+}
+static char *report_dir(char *p, char *end, const char *dir) {
+    static struct dir_list d;
+    memset(&d, 0, sizeof d);
+    int rc = nano_fs_list(dir, list_entry, &d);
+    if (rc && strcmp(dir, "/Data")) return p;   /* a console folder that is not there */
+    if (end - p < 48 + LIST_LINES * 34 + 16) return p;
+    p = put_s(p, dir + 1);
+    if (rc) return put_s(p, ": not found\n");
+    p = put_s(p, d.n ? ":\n" : ": empty\n");
+    for (unsigned i = 0; i < d.n && i < LIST_LINES; ++i) { p = put_s(p, d.line[i]); p = put_s(p, "\n"); }
+    if (d.n > LIST_LINES) { p = put_s(p, " +"); p = put_i(p, (int32_t)(d.n - LIST_LINES)); p = put_s(p, " more\n"); }
+    return p;
+}
+static void folder_report(void) {
+    static const char *const dirs[] = {"/Data", "/Data/GameBoy", "/Data/Advance", "/Data/Genesis", "/Data/NES",
+        "/Data/SNES", "/Data/MasterSystem", "/Data/GameGear",
+#ifndef ARCADE_HIDE_EXPERIMENTAL
+        "/Data/PS1", "/Data/N64",
+#endif
+    };
+    char *p = disk_probe;
+    for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; ++i) p = report_dir(p, disk_probe + sizeof disk_probe, dirs[i]);
+}
 static void disk_check(void) {
     disk_diag[0] = 0; disk_probe[0] = 0;
+    if (!mount_rc && !ngames) folder_report();
 #ifndef NANO_EMU_FILES_ADDR
-    if (mount_rc || !ngames) nano_fs_probe_text(disk_probe, sizeof disk_probe);
+    if (mount_rc || !ngames) {
+        size_t k = strlen(disk_probe);
+        nano_fs_probe_text(disk_probe + k, (uint32_t)(sizeof disk_probe - k));
+    }
 #endif
     if (!mount_rc && ngames) return;
     uint32_t d[12]; memset(d, 0, sizeof d);
@@ -814,7 +865,7 @@ static void disk_check(void) {
 }
 static void say_long(const char *s) { say(s); toast_until = A->usec() + 12000000u; }
 static void rescan(void) {
-    char keep[200] = "";
+    char keep[256] = "";
     if (mount_rc) {   /* the start-up mount failed: try the disk again */
         mount_rc = nano_fs_mount();
         ro_mount = !mount_rc && nano_fs_read_only();
