@@ -120,7 +120,7 @@ static void audio_pause(int paused) {
 }
 
 /* ---------- picker ---------- */
-static const char *const slots[] = {
+static const char *slots[] = {   /* [0] becomes Arcade's path when Arcade starts the game */
     "/Data/Advance/Games/00/cart.bin", "/Data/Advance/Games/01/cart.bin", "/Data/Advance/Games/02/cart.bin",
     "/Data/Advance/Games/03/cart.bin", "/Data/Advance/Games/04/cart.bin", "/Data/Advance/Games/05/cart.bin",
     "/Data/Advance/Games/06/cart.bin", "/Data/Advance/Games/07/cart.bin", "/Data/Advance/Game.gba",
@@ -134,6 +134,15 @@ static void cat(char *o, const char *s) { while (*o) ++o; while ((*o++ = *s++)) 
 static int pick(void) {
     static char size_txt[NSLOTS][40];
     const char *names[NSLOTS], *details[NSLOTS];
+    if (gk_arcade()) {   /* Arcade chose the game: open exactly that file, no list */
+        nano_file_t *f = nano_fs_open(gk_arcade());
+        if (!f) { gk_arcade_exit(NGAME_EXIT_NOTFOUND); return -2; }
+        slots[0] = gk_arcade();
+        sizes[0] = (uint32_t)nano_fs_size(f);
+        nano_fs_close(f);
+        { unsigned k = 0; for (; gk.L->title[k] && k < sizeof gk.L->title && k + 1 < sizeof titles[0]; ++k) titles[0][k] = gk.L->title[k]; titles[0][k] = 0; }
+        return 0;
+    }
     int count = 0, idx[NSLOTS];
     for (unsigned i = 0; i < NSLOTS; ++i) {
         nano_file_t *f = nano_fs_open(slots[i]);
@@ -168,10 +177,6 @@ static int pick(void) {
         if (titles[i][0] != '?' || !titles[i][1]) ui_size_text(sizes[i], size_txt[i]);
         names[count] = titles[i]; details[count] = size_txt[i];
         idx[count++] = (int)i;
-    }
-    if (gk_arcade()) {   /* Arcade chose the game: no picker */
-        for (int r = 0; r < count; ++r) if (gk_arcade_is(slots[idx[r]])) return idx[r];
-        gk_arcade_exit(NGAME_EXIT_NOTFOUND); return -2;
     }
     if (!count) return -1;
     int r = ui_menu("Game Boy Advance", names, details, count);

@@ -2,7 +2,8 @@
  * game scaled to 266x240 (nearest neighbour, centred) in landscape with touch
  * controls over it. Home quits back to NanoOS (saving battery RAM first).
  * Library: /Data/GameBoy/library.txt (one name per line) and
- * /Data/GameBoy/Games/NN/cart.bin, optional NN/save.bin (32 KiB, zero-filled).
+ * /Data/GameBoy/Games/NN/cart.bin, optional NN/save.bin (32 KiB, zero-filled); from Arcade
+ * also any file it names, saved to "<name>.sav" beside it when that file exists.
  * A report goes to the RAM mirrors (exported by the next NanoOS launch). */
 #include "nano_app.h"
 #include "nano_fs.h"
@@ -113,10 +114,10 @@ static void audio_pause(int paused) {
 
 /* ---------- library ---------- */
 #define MAXG 32
-static char paths[MAXG][40], names[MAXG][48];
+static char paths[MAXG][256], names[MAXG][48];
 static uint32_t sizes[MAXG];
 static uint8_t color[MAXG];
-static int lib_slot[MAXG];
+static int lib_slot[MAXG];   /* NN of a Games/NN/cart.bin, -1 for a file under its own name */
 static void library_names(void) {
     static char lib[4096];
     nano_file_t *f = nano_fs_open("/Data/GameBoy/library.txt");
@@ -166,11 +167,37 @@ static int scan(void) {
     }
     return count;
 }
+/* Arcade chose the game: exactly that file, no list */
+static int arcade_game(void) {
+    const char *path = gk_arcade();
+    nano_file_t *f = nano_fs_open(path);
+    if (!f) return 0;
+    sizes[0] = (uint32_t)nano_fs_size(f);
+    uint8_t h[0x50];
+    int ok = nano_fs_pread(f, 0x100, h, sizeof h) == (int)sizeof h;
+    nano_fs_close(f);
+    if (!ok || strlen(path) >= sizeof paths[0]) return 0;
+    memcpy(paths[0], path, strlen(path) + 1);
+    color[0] = (h[0x43] & 0x80) != 0;
+    lib_slot[0] = -1;
+    for (int i = 0; i < MAXG; ++i) { char p[40]; slot_path(p, i, "cart.bin"); if (!strcmp(p, path)) lib_slot[0] = i; }
+    unsigned k = 0;
+    for (; k < sizeof gk.L->title && k + 1 < sizeof names[0] && gk.L->title[k]; ++k) names[0][k] = gk.L->title[k];
+    names[0][k] = 0;
+    return 1;
+}
+/* The battery save: a slot's NN/save.bin; for a file under its own name, "<name>.sav" beside it.
+ * Either is only used if it already exists (32 KiB, blank or written by us). */
+static int save_path(char *out, unsigned cap, int i) {
+    if (lib_slot[i] >= 0) { slot_path(out, lib_slot[i], "save.bin"); return 1; }
+    size_t n = strlen(paths[i]), dot = n;
+    while (dot && paths[i][dot - 1] != '.' && paths[i][dot - 1] != '/') --dot;
+    if (!dot || paths[i][dot - 1] != '.' || dot + 4 > cap) return 0;
+    memcpy(out, paths[i], dot); memcpy(out + dot, "sav", 4);
+    return 1;
+}
 static int pick(int count) {
-    if (gk_arcade()) {   /* Arcade chose the game: no picker */
-        for (int r = 0; r < count; ++r) if (gk_arcade_is(paths[r])) return r;
-        gk_arcade_exit(NGAME_EXIT_NOTFOUND); return -2;
-    }
+    if (gk_arcade()) return 0;   /* arcade_game filled entry 0 */
 #ifdef NANO_EMU_FILES_ADDR
 #ifndef GB_EMU_PICK
 #define GB_EMU_PICK 0
@@ -189,7 +216,7 @@ static int pick(int count) {
     return r < 0 ? -2 : r;
 }
 
-/* ---------- battery saves (only when NN/save.bin exists) ---------- */
+/* ---------- battery saves (only when the save file exists) ---------- */
 static int save_ok;
 static uint32_t save_writes, save_fails;
 static void save_now(void) {
@@ -212,7 +239,7 @@ int nano_example_main(const struct nanoos_api *api) {
     publish();
     if (mrc) { text("\nGB FAIL mount\n"); publish(); ui_message("Game Boy", "Disk not readable", "Home: back to NanoOS"); return 1; }
 
-    int count = scan();
+    int count = gk_arcade() ? arcade_game() : scan();
     if (!count && gk_arcade()) { gk_arcade_exit(NGAME_EXIT_NOTFOUND); return 0; }
     if (!count) {
         text("\nGB FAIL no cartridges found\n"); publish();
@@ -247,10 +274,10 @@ int nano_example_main(const struct nanoos_api *api) {
     }
     text(gb_core_is_color() ? "\nMODE CGB" : "\nMODE DMG");
 
-    /* battery RAM: NN/save.bin, keyed by the header (title, checksums) */
+    /* battery RAM: save_path(), keyed by the header (title, checksums) */
     size_t ram_n; uint8_t *ram = gb_core_ram(&ram_n);
-    if (gb_core_has_battery() && ram_n <= NANO_FS_SAVE_MAX) {
-        char sp[40]; slot_path(sp, lib_slot[slot], "save.bin");
+    char sp[264];
+    if (gb_core_has_battery() && ram_n <= NANO_FS_SAVE_MAX && save_path(sp, sizeof sp, slot)) {
         uint32_t id = 2166136261u;
         for (unsigned i = 0x134; i < 0x150; ++i) id = (id ^ rom[i]) * 16777619u;
         id |= 1u;

@@ -113,7 +113,7 @@ static void audio_pause(int paused) {
 }
 
 /* ---------- game library: /Data/NES/Games/NN/cart.bin + /Data/NES/library.txt ---------- */
-static const char *const carts[] = {
+static const char *carts[] = {   /* [0] becomes Arcade's path when Arcade starts the game */
     "/Data/NES/Games/00/cart.bin", "/Data/NES/Games/01/cart.bin", "/Data/NES/Games/02/cart.bin",
     "/Data/NES/Games/03/cart.bin", "/Data/NES/Games/04/cart.bin", "/Data/NES/Games/05/cart.bin",
     "/Data/NES/Games/06/cart.bin", "/Data/NES/Games/07/cart.bin", "/Data/NES/Games/08/cart.bin",
@@ -124,6 +124,15 @@ static const char *const carts[] = {
 static char names[NCARTS][48];
 static uint32_t sizes[NCARTS];
 static int pick(void) {
+    if (gk_arcade()) {   /* Arcade chose the game: open exactly that file, no list */
+        nano_file_t *f = nano_fs_open(gk_arcade());
+        if (!f) { gk_arcade_exit(NGAME_EXIT_NOTFOUND); return -2; }
+        carts[0] = gk_arcade();
+        sizes[0] = (uint32_t)nano_fs_size(f);
+        nano_fs_close(f);
+        { unsigned k = 0; for (; gk.L->title[k] && k < sizeof gk.L->title && k + 1 < sizeof names[0]; ++k) names[0][k] = gk.L->title[k]; names[0][k] = 0; }
+        return 0;
+    }
     int count = 0, idx[NCARTS];
     for (unsigned i = 0; i < NCARTS; ++i) {
         nano_file_t *f = nano_fs_open(carts[i]);
@@ -137,10 +146,6 @@ static int pick(void) {
             names[i][k] = 0;
         }
         idx[count++] = (int)i;
-    }
-    if (gk_arcade()) {   /* Arcade chose the game: no picker */
-        for (int r = 0; r < count; ++r) if (gk_arcade_is(carts[idx[r]])) return idx[r];
-        gk_arcade_exit(NGAME_EXIT_NOTFOUND); return -2;
     }
     if (!count) return -1;
 #ifdef NANO_EMU_FILES_ADDR

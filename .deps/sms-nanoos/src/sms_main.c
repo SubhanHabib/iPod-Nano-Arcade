@@ -142,7 +142,7 @@ static void audio_pause(int paused) {
  * every .sms / .gg / .sg file in DATA and its subfolders (one level), named after the file. */
 #define MAXG 40
 #define NSLOT 16
-static char paths[MAXG][160];
+static char paths[MAXG][256];
 static char names[MAXG][44];
 static uint32_t sizes[MAXG];
 static unsigned ngames;
@@ -207,6 +207,17 @@ static void scan_files(void) {
     }
 }
 static int pick(void) {
+    if (gk_arcade()) {   /* Arcade chose the game: open exactly that file, no list */
+        nano_file_t *f = nano_fs_open(gk_arcade());
+        if (!f) { gk_arcade_exit(NGAME_EXIT_NOTFOUND); return -2; }
+        unsigned n = 0; for (const char *p = gk_arcade(); p[n] && n + 1 < sizeof paths[0]; ++n) paths[0][n] = p[n];
+        paths[0][n] = 0;
+        sizes[0] = (uint32_t)nano_fs_size(f);
+        nano_fs_close(f);
+        { unsigned k = 0; for (; gk.L->title[k] && k < sizeof gk.L->title && k + 1 < sizeof names[0]; ++k) names[0][k] = gk.L->title[k]; names[0][k] = 0; }
+        ngames = 1;
+        return 0;
+    }
     library_names();
     for (unsigned i = 0; i < NSLOT && ngames < MAXG; ++i) {
         char p[64] = DATA "/Games/00/cart.bin";
@@ -220,7 +231,6 @@ static int pick(void) {
         ++ngames;
     }
     scan_files();
-    if (!ngames && gk_arcade()) { gk_arcade_exit(NGAME_EXIT_NOTFOUND); return -2; }
     if (!ngames) return -1;
     static char size_txt[MAXG][12];
     const char *list[MAXG], *det[MAXG];
@@ -229,10 +239,6 @@ static int pick(void) {
         sizes[r] = f ? (uint32_t)nano_fs_size(f) : 0;
         if (f) nano_fs_close(f);
         list[r] = names[r]; ui_size_text(sizes[r], size_txt[r]); det[r] = size_txt[r];
-    }
-    if (gk_arcade()) {   /* Arcade chose the game: no picker */
-        for (unsigned r = 0; r < ngames; ++r) if (gk_arcade_is(paths[r])) return (int)r;
-        gk_arcade_exit(NGAME_EXIT_NOTFOUND); return -2;
     }
 #ifdef NANO_EMU_FILES_ADDR
 #ifndef EMU_PICK

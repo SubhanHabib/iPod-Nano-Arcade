@@ -107,7 +107,7 @@ static void audio_pause(int paused) {
     if (A->dcache_clean) A->dcache_clean();
 }
 
-static const char *const carts[] = {
+static const char *carts[] = {   /* [0] becomes Arcade's path when Arcade starts the game */
     "/Data/Genesis/Games/00/cart.bin", "/Data/Genesis/Games/01/cart.bin", "/Data/Genesis/Games/02/cart.bin",
     "/Data/Genesis/Games/03/cart.bin", "/Data/Genesis/Games/04/cart.bin", "/Data/Genesis/Games/05/cart.bin",
     "/Data/Genesis/Game.md",
@@ -131,6 +131,15 @@ static void library_names(void) {
     if (k && line < NCARTS - 1) names[line][k] = 0;
 }
 static int pick(void) {
+    if (gk_arcade()) {   /* Arcade chose the game: open exactly that file, no list */
+        nano_file_t *f = nano_fs_open(gk_arcade());
+        if (!f) { gk_arcade_exit(NGAME_EXIT_NOTFOUND); return -2; }
+        carts[0] = gk_arcade();
+        sizes[0] = (uint32_t)nano_fs_size(f);
+        nano_fs_close(f);
+        { unsigned k = 0; for (; gk.L->title[k] && k < sizeof gk.L->title && k + 1 < sizeof names[0]; ++k) names[0][k] = gk.L->title[k]; names[0][k] = 0; }
+        return 0;
+    }
     int count = 0, idx[NCARTS];
     library_names();
     for (unsigned i = 0; i < NCARTS; ++i) {
@@ -149,10 +158,6 @@ static int pick(void) {
         }
         nano_fs_close(f);
         idx[count++] = (int)i;
-    }
-    if (gk_arcade()) {   /* Arcade chose the game: no picker */
-        for (int r = 0; r < count; ++r) if (gk_arcade_is(carts[idx[r]])) return idx[r];
-        gk_arcade_exit(NGAME_EXIT_NOTFOUND); return -2;
     }
     if (!count) return -1;
     static char size_txt[NCARTS][12];

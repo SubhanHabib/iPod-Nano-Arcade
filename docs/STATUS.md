@@ -70,6 +70,14 @@ Rules for this repo:
   dropped for the ASCII fonts, `?` for other scripts. `Games/NN` slots and `library.txt` work as
   before. Limits: 200 loose files a console (PS1 and N64 stay at 40, ASCII names only, N64 top
   folder only), 1024 games, 255 bytes of path. Interleaved `.smd` is not supported.
+- The GB, NES, SNES, GBA, Genesis and SMS/GG cores open exactly the file Arcade picked, so they
+  must be updated together with the front end (old cores only know the numbered slots).
+  Game Boy saves for a loose ROM go to `<rom name>.sav` beside it, only if that file already exists
+  (32768 bytes, zeroes). No other core has battery saves.
+- Tested 2026-12-18: scan and open on macOS-made FAT32 and HFS+ images (host), and in NanoEmu a
+  launch of a loose, mostly accented file on each of GB, NES, SNES, GBA, Genesis, SMS, GG.
+  **Not yet tested on the iPod**, and no save write has been tried. `test_storage.py` stops while
+  compiling `test_mount.c` (a warning in unchanged code); `test_fat.py` not run (no mtools).
 - **0 games:** the disk report now starts with what `Data` and each console folder hold.
 - `nano_fs_read_only()` in the SDK. Arcade shows "Saving off until you restart the iPod" when the
   mount is read-only, and Rescan now retries a failed mount.
