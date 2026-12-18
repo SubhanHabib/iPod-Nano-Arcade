@@ -99,6 +99,11 @@ Mac uses arm-none-eabi-gcc 12.3.1 (STM32CubeCLT); builds made with GCC 16 do not
    `/Data/NES/Games/00/cart.bin` and `/Data/MasterSystem/<name>.sms` opens and lists correctly
    through partition.c/hfs.c/fat.c (any letter case); a missing `/Data/GameGear` gives the same
    `L 1/1` pattern. So FAT lookup works; the tester's files are not where or named as expected.
+   Layouts that give the tester's exact `0 games L 1/1 rc -1` (host mirror of the stable scan):
+   loose ROMs (`Data/GameBoy/Pokemon.gb`, `Data/NES/Mario.nes`), zipped ROMs, any name with a
+   non-ASCII letter (`Pokémon.sms`, `Ys™.sms`: fat.c and hfs.c skip such names entirely), games two
+   folders deep, a `Data` folder inside another folder, or empty folders. The report's NAND lines
+   (blk, hdr, root, mask, H...) describe the flash map, not files, so they can't tell these apart.
 3. The "No games" fix is not in the stable app or in a release yet.
 4. `/Data/PS1/debug.log` stays empty on the device.
 5. Not yet confirmed on the iPod: tilt steering after rotating mid-game, Donkey Kong 64.
