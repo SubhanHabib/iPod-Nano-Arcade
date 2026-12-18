@@ -16,7 +16,7 @@
 #include "start_art.h"
 #include "library.h"
 
-#define ARCADE_VERSION "1.0"
+#define ARCADE_VERSION "1.1"
 #define ARCADE_AUTHOR "NotSoConceptual"
 #ifndef ARCADE_DIR   /* the app's own data folder; the Makefile sets it from ARCADE_DATA */
 #define ARCADE_DIR "/Apps/Data/Arcade"
@@ -168,7 +168,6 @@ static int mount_rc;
 static int ro_mount;   /* mounted read-only (reused-block or recovered mount): saves fail until a restart */
 static char disk_diag[64];   /* disk_check */
 static char disk_probe[2600]; /* no games: what /Data holds; then the mount report (test build) */
-#define ARCADE_TEST_TAG "Test build 2"
 static uint32_t toast_until;
 
 static int ci_cmp(const char *a, const char *b) {
@@ -365,8 +364,6 @@ static void home(void) {
         }
         y += 6;
     }
-    if (drawing) text_c(&F10, 120, y + 2, ARCADE_TEST_TAG, GREY, 0);
-    y += 18;
     content_h[S_HOME] = y + s + 4 - 44;
     noclip();
     if (drawing) fill(0, 0, UW, 44, BG);

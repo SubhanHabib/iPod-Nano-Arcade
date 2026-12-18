@@ -103,6 +103,15 @@ chat), not v1.0. The 29 numbered-slot games were renamed to their `library.txt` 
 console folder (`Genesis/Game.md`, a copy of Sonic 1, is now `.prev-20261218-211356`); undo with
 `build/undo-rename-20261218-211356.sh` (on the owner's Mac, iPod mounted). Not yet tried on the device.
 
+## 1.1 release (built 2026-12-18, not published)
+
+`dist/arcade-1.1.zip` and `dist/arcade-beta-1.1.zip`: clean rebuild of the active branch with
+arm-none-eabi-gcc 12.3.1, app bundle taken unchanged from the 1.0 zips. The PS1 core uses the
+default flags (no `NANO_SMC_STRICT_NONE`), unlike the build on the test iPod. Both boot to the
+library in NanoEmu; these exact files have not run on the iPod. The test-build label is gone and the
+version reads 1.1. Release notes: [RELEASE-1.1.md](RELEASE-1.1.md). Publishing the GitHub release
+and merging into `main` wait for the owner's OK.
+
 ## Open issues
 
 1. **Gran Turismo race start**: see above. Next step depends on whether the race appears with
