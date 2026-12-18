@@ -87,6 +87,13 @@ Mac uses arm-none-eabi-gcc 12.3.1 (STM32CubeCLT); builds made with GCC 16 do not
    addressed on `main` by c3cb750 (context search and log replay for the 1064x256 layout, host test
    `test_mount_1064.c`, which passes here) and merged into the active branch. Not yet tested on the
    iPod or released. That commit also adds FAT support (`fat.c`; `test_fat.py` needs mtools).
+   2026-12-18 tester report from "Test build 8" (a build made in another chat; its source is not on
+   GitHub, `main` still says "Test build 2"): the disk now mounts (`rc 0 st 5`), as FAT32 (16 KB
+   clusters, 4 KB sectors, MBR partition at +0x3F after the 0xC040 prefix), so the mount fix works.
+   New problem: 0 games. `L 1/1 rc -1`: of the two folders Arcade lists (`/Data/MasterSystem`,
+   `/Data/GameGear` in the stable app) one opened and one failed, and no fixed-slot
+   `/Data/<console>/Games/NN/cart.*` file was found. Likely the tester's folder layout differs from
+   what Arcade expects; need a listing of the tester's `Data` folder and the Test build 8 source.
 3. The "No games" fix is not in the stable app or in a release yet.
 4. `/Data/PS1/debug.log` stays empty on the device.
 5. Not yet confirmed on the iPod: tilt steering after rotating mid-game, Donkey Kong 64.
