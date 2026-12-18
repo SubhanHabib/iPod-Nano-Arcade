@@ -96,6 +96,10 @@ Installed builds (Arcade Beta, 2026-12-12 22:53): front end 63dc6816, kernel 36e
 (built with `GLUEFLAGS=-DNANO_SMC_STRICT_NONE`), N64 e8097824. sha1s depend on the compiler: this
 Mac uses arm-none-eabi-gcc 12.3.1 (STM32CubeCLT); builds made with GCC 16 do not match byte for byte.
 
+Test build waiting to be installed (2026-12-18): `dist/arcade-beta-roms-test1.zip`, staged in
+`build/stage-beta` (front end, kernel and the seven cartridge cores; own-name ROMs). Install with
+`tools/deploy.sh beta`. Not yet on the iPod.
+
 ## Open issues
 
 1. **Gran Turismo race start**: see above. Next step depends on whether the race appears with
