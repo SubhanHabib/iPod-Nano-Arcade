@@ -53,7 +53,7 @@ To update, do the same again. Your settings and games stay.
 
 ## Add your games
 
-Copy your games onto the iPod's drive, into the folder for each console. Create the folder if it isn't there.
+Copy your games onto the iPod's drive, into the folder for each console. Create the folder if it isn't there. `Data` is the folder at the top of the drive, next to `Apps`, not the one inside `Apps`.
 
 | Console | Folder | Files |
 |---|---|---|
