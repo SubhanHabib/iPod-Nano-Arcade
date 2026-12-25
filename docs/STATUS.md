@@ -318,3 +318,33 @@ uncached panel, 8 instructions a pixel), the SPU (<1%). `jump_handler_write32` a
 one-word-at-a-time GPU writes, not a real cost (games use DMA). The CPU emulation (dynarec, GTE) is not in this
 test at all: it needs a game's code.
 
+**Second round (2026-12-25 night).**
+
+- *Gran Turismo exact GTE.* Nothing to build: Gran Turismo 1 (`SCUS94194`, `SCES00984`, `SCPS10045`, `SCPS91128`,
+  `SCPS91301`) is already in both `drc_gte_exact_db` (no `gteregsunneeded`/`nogteflags`) and `drc_smc_strict_db`
+  (every store checked), since commit 14abaaa. The path itself was tested here: a build with `-DNANO_GTE_EXACT=1`
+  (exact GTE for every game, the same flag the per-game list sets) matches the interpreter on 93 of 93 GTE runs; the
+  self-modifying-code cases still differ there, because the strict store checks are a separate switch, on for
+  Gran Turismo. The 5 SMC cases that differ without it are all "patch a routine that already ran, with no FlushCache";
+  with strict checks all 10 match. Gran Turismo can hit them (it unpacks code into RAM with CPU stores), which is why
+  it has strict checks. Not covered: code written by DMA instead of CPU stores (no test; the dynarec's DMA
+  invalidation was not examined).
+- *PS1 per-polygon setup and the span routines.* Decided against a change. After the fast divide only 0.6% of the
+  instructions are divides. The per-scanline C in `gpuDrawPolyGT8/G8/FT8` costs about 110-150 instructions a scanline
+  against about 335 for the asm span it calls on this scene (small polygons, so over-weighted); trimming it would
+  gain 1-2% of the whole core at best and each variant has to be proven identical across every polygon type. The ARM
+  spans (`poly_*_asm`) are already hand-written asm. `gpuPolySpanFn<225>` (5.9%) is the C fallback for 16 bit
+  textured gouraud, which games rarely use, so it is over-weighted by this scene too. Nothing built.
+- *N64 CPU / dynarec (`tools/insncount/n64cpubench.py`).* A made-up loop (ALU, byte/half/word and 64 bit memory,
+  `jal`/`jr`, FPU, a data dependent branch) runs from cached RAM. About 206 host instructions an iteration for about
+  45 guest instructions (4-5 host per guest), and 100% of it is in the generated code: no time in `get_addr_ht`,
+  `jump_vaddr` or interrupt handling. One finding: a call made with `bal` (a rare compiler output) does not fill
+  the dynarec's return-address table, so every return goes through `get_addr_ht` (+15 instructions an iteration,
+  +7%); `jal` does. Compilers emit `jal`, so no change. Jumps through a register other than `$ra` always take the
+  hash lookup (about 25 instructions); not worth changing. Polling a VI register (`VI_CURRENT`) costs about 115
+  host instructions a read through the generic memory path; it only matters when a game spins on it. The soft RDP's
+  divides (`__udivsi3`) are not on the shipped path. What cannot be measured here: the gles2n64/MBX path, the RSP
+  ucode and the audio (all need a real game).
+- *Test builds.* `docs/TEST-SHEET.md` lists four device cores (PS1 base, PS1 with both speed switches on, N64 base,
+  N64 with `N64_HOME_POLL`), which game to run and which numbers to read.
+
