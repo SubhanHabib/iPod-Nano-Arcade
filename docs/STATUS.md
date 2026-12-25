@@ -91,6 +91,10 @@ Rules for this repo:
   - Tested on the Mac only: `tools/savetest` (28 runs in NanoEmu), `launcher/tests/test_saves.sh`,
     `test_write_page.c`. **No save has been written on a real iPod.** Test there first with a Game
     Boy game, then one of each console; have a backup of the iPod's `Data` folder.
+  - N64 can miss a short Home press: in NanoEmu, 9 of 36 presses of 60 to 300 ms did nothing, 0 of 60
+    at 800 ms (Game Boy: 0 of 12 at 60 ms). The game just runs on and the save is not affected.
+    `run.py` therefore holds Home for 800 ms. Likely cause: the N64 loop reads input only between
+    slices of emulation. Not checked on the iPod, or whether it is older than the saves work.
   - Launcher, front end and cores must be updated together. The kernel is unchanged (06b4afd6).
     Built into `build/stage-stable` and `build/stage-beta`; the 1.1 trees are in
     `build/stage-*.prev-1.1` on the owner's Mac, and the 1.1 zips do not have saves.
