@@ -199,3 +199,26 @@ Storage tests (host):
 cd .deps/NanoOS/runtime/storage
 cc -std=gnu99 -O1 -w -I. -I.. test_mount.c mount.c sftl.c disk.c handoff.c -o /tmp/tm && /tmp/tm
 ```
+
+## PS1 dynarec against the interpreter (2026-12-25, NanoEmu, no game data)
+
+`tools/ps1diff/ps1diff.py` runs a made-up PS1 program twice on the same core build (dynarec, then
+`<disc>.interp`) and compares what it writes to the card: 10 self-modifying-code cases and every GTE
+command (31 commands, 3 input sets each, all 64 registers including FLAG). Needs `tools/savetest/build.sh`
+once; `--smc` adds `<disc>.smc`; `--build` picks another core build dir. Results:
+
+- **Self-modifying code.** Default build (no per-store checks): 5 of 10 cases differ. Patching a routine
+  that already ran, without a FlushCache, keeps running the old code (also from the middle of a block, and
+  fresh code overwritten a second time). With FlushCache all match. With the strict checks (`.smc`) all 10 match
+  the interpreter. This is the known Gran Turismo mechanism.
+- **GTE, shipped hacks.** 60 of 93 command runs differ. Two causes, found by turning the hacks off one at a
+  time (`make ... GLUEFLAGS=-DNANO_DRC_HACKS_OFF=N`, bit 0 gteregsunneeded, bit 1 nogteflags, bit 2 nostalls; the
+  glue is only rebuilt that way, `CPPFLAGS` does not reach it):
+  1. `nogteflags`: the FLAG register always reads 0 (interpreter: real overflow bits). Intended.
+  2. `gteregsunneeded`: at the end of a compiled block every GTE register is treated as unneeded
+     (`pass2b_unneeded_regs`, `gte_u_unknown`), so IR1-3 (and IRGB/ORGB) written by OP, SQR, DPCS, INTPL, MVMVA
+     are never stored if the next read is in another block (after a call or branch). RTPS/RTPT/NC* happened to
+     survive. The interpreter's output matches a Python model of OP and SQR exactly; the dynarec's does not.
+  With both hacks off, dynarec = interpreter on all 93 runs.
+- Not tested: interrupt timing (needs a real game's pace), the `drc_gte_exact` per-game path (it is
+  the same as hacks off for that game).
