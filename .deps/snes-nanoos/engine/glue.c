@@ -157,3 +157,10 @@ const uint16_t *sn_core_pixels(int view[4]) {
 }
 unsigned sn_core_period(void) { return Settings.PAL ? 20000u : 16639u; }
 const char *sn_core_title(void) { return Memory.ROMName; }
+/* Battery memory for the save file; 0 bytes when the cartridge has none. */
+uint8_t *sn_core_save(uint32_t *size) {
+    unsigned t = Memory.ROMType & 15u;   /* the header's chip list: 2, 5, 6, 9 and 10 come with a battery */
+    int battery = t == 2 || t == 5 || t == 6 || t == 9 || t == 10;
+    *size = !battery || !Memory.SRAMSize ? 0 : Settings.SuperFX ? 0x8000u : (uint32_t)CPU.Memory_SRAMMask + 1u;
+    return Memory.SRAM;
+}

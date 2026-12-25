@@ -101,3 +101,8 @@ const uint16_t *md_core_pixels(int view[4]) {
     return screen;
 }
 unsigned md_core_period(void) { return Pico.m.pal ? 20000u : 16667u; }
+/* Battery memory for the save file; 0 bytes when the cartridge has none. */
+uint8_t *md_core_save(uint32_t *size) {
+    *size = Pico.sv.data && (Pico.sv.flags & SRF_ENABLED) ? Pico.sv.size : 0;
+    return Pico.sv.data;
+}

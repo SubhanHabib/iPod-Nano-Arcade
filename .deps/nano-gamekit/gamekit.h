@@ -11,8 +11,8 @@
  *         portrait:  gk_blit_* into rows, gk_controls(fb, keys, 0)
  *         gk_hud_frames(fb, frames_run, frames_presented, hz100)   (FPS stats, when on)
  *
- * Settings live in RAM for the session (see GK_* defaults below): the apps have no
- * write path to the iPod disk yet. */
+ * Settings live in RAM for the session (see GK_* defaults below); Arcade keeps them.
+ * In-game saves: saves.h. */
 #pragma once
 #include <stdint.h>
 #include "nano_app.h"
@@ -64,6 +64,8 @@ typedef struct {
     unsigned cache_next;
     int prev_id[5], prev_n, menu_touch;        /* touches seen last poll */
     void (*pause)(int paused);                 /* app: 1 = silence audio, 0 = resume */
+    void (*save)(void);                        /* saves.h: write the game's save now */
+    const char *save_note;                     /* saves.h: why saving does not work, or 0 */
     uint32_t paused_us;                        /* total time spent in the menu */
 } gk_state;
 static gk_state gk;
@@ -650,7 +652,8 @@ static inline void gk_menu_draw(uint32_t *fb, int hot) {
     char cap[32] = "PAUSED";
     if (c->tag[0]) { size_t k = strlen(cap); memcpy(cap + k, " \x01 ", 3); strcpy(cap + k + 3, c->tag); }
     int ty = gk.portrait ? l.iy + 52 : l.iy + 52;
-    gk_tx(fb, &GK9B, l.ix, ty, cap, GK_GREY, 1);
+    if (gk.save_note) gk_tx(fb, &GK9B, l.ix, ty, gk.save_note, 0xff6961u, 1);
+    else gk_tx(fb, &GK9B, l.ix, ty, cap, GK_GREY, 1);
     const char *name = gk.L && gk.L->title[0] ? gk.L->title : gk.title ? gk.title : "";
     char line[68]; const char *rest = name;
     int maxl = gk.portrait ? 2 : 3;
@@ -741,6 +744,7 @@ static inline int gk_menu(void) {
     const struct nanoos_api *A = gk.A;
     uint32_t t0 = A->usec();
     if (gk.pause) gk.pause(1);
+    if (gk.save) gk.save();
     gk_dimmed[0] = gk_dimmed[1] = gk_dimmed[2] = 0; gk_dim_clear = 0;
     int armed = 0, down = 0, pressed = -1, under = -1, result = -1, dirty = 3, shown_hot = -2, fx = -1, fy = -1;
     uint32_t want = 0;   /* when the pending redraw was asked for */

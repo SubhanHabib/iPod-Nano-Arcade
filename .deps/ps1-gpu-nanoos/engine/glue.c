@@ -642,3 +642,4 @@ void nano_clear_cache(void *begin, void *end) {
     __asm__ volatile("mcr p15, 0, %0, c7, c5, 6\n dsb\n isb" : : "r"(0) : "memory");
 }
 #endif
+char *ps1_core_card(void) { extern char Mcd1Data[]; return Mcd1Data; }

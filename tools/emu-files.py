@@ -26,7 +26,8 @@ Writes to OUTDIR:
 
 settings.bin: the front end keeps its settings in that file's bytes in the table
 ({u32 "EMSV", u32 len, blob}), so they last as long as the emulator runs. If ROOT has no
-settings.bin, a zero-filled 32 KiB one is added (the launcher does the same on the iPod).
+settings.bin, a zero-filled 32 KiB one is added (the launcher does the same on the iPod). The
+same goes for /Data/ArcadeSaves.bin, where games save.
 """
 import argparse
 import os
@@ -39,6 +40,7 @@ HANDOFF_ADDR = 0x22009000    # N7_HANDOFF_ADDR
 STAGE_ADDR = 0x09000000      # in [MM_STAGE 0x08800000, MM_GAME 0x0b000000), clear of RetailOS's BT blob
 NBOOT_CHUNKS = 64
 SETTINGS_BYTES = 32 << 10
+SAVES = ('/Data/ArcadeSaves.bin', 12 * 0x24000)   # nano_saves.h: where games save
 PATH_MAX = 120
 
 
@@ -96,6 +98,8 @@ def main():
     settings = a.settings or a.frontend.rsplit('/', 1)[0] + '/settings.bin'
     if settings not in paths:
         files.append((settings, bytes(SETTINGS_BYTES)))
+    if SAVES[0] not in paths:
+        files.append((SAVES[0], bytes(SAVES[1])))
     fe = next((d for p, d in files if p == a.frontend), None)
     if fe is None:
         sys.exit(f'emu-files: no front end at {a.root}{a.frontend}')

@@ -10,3 +10,4 @@ void sms_core_frame(unsigned pad);
 const uint16_t *sms_core_pixels(int view[4]);               /* RGB565, pitch 320; view = left, top, width, lines */
 unsigned sms_core_period(void);                             /* microseconds per frame */
 unsigned sms_core_audio(int16_t *out, unsigned max, unsigned *rate);   /* drain stereo pairs */
+uint8_t *sms_core_save(uint32_t *size);

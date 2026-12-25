@@ -1,7 +1,7 @@
 /* PS1 (PCSX-ReARMed, interpreter + software GPU) on NanoOS: a disc picker,
  * then the game 1:1 (320x240) in landscape with touch controls over it, or
  * 240x180 at the top in portrait (game kit menu: the button by the controls).
- * Home quits back to NanoOS. Memory card lives in RAM for this session.
+ * Home quits back to NanoOS. Memory card 1 is kept in a .mcr file.
  * A report goes to the RAM mirrors (exported by the next NanoOS launch). */
 #include "nano_app.h"
 #include "nano_fs.h"
@@ -14,6 +14,7 @@
 #include "ps1_gpu.h"
 #include "nano_ui.h"
 #include "gamekit.h"   /* nano-gamekit: controls, portrait, pause menu */
+#include "saves.h"
 
 static const struct nanoos_api *A;
 /* the peops GPU build defines this (GL capture, off on NanoOS); the unai build does not */
@@ -419,6 +420,40 @@ static void dlog_write(void) {
 }
 
 /* ---------- main ---------- */
+/* Memory card 1, a raw 128 KiB card (.mcr) for each game. A .cue's card is
+ * /Data/PS1/<name>.mcr without "(Disc N)", so the discs of one game share it. */
+static uint8_t *card_region(uint32_t loaded, uint32_t *size) {
+    uint32_t st[8]; ps1_core_stats(st);
+    *size = loaded || st[6] ? 0x20000u : 0;   /* st[6]: writes by the game */
+    return (uint8_t *)ps1_core_card();
+}
+static void card_place(const uint8_t *d, uint32_t n) { if (n >= 0x20000u && d[0] == 'M' && d[1] == 'C') memcpy(ps1_core_card(), d, 0x20000u); }
+static void card_open(const char *disc) {
+    static char sp[NSV_PATH_MAX], sa[3][NSV_PATH_MAX];
+    const char *alt[4] = {0};
+    if (!is_cue(disc)) {
+        size_t n = strlen(disc);
+        if (n + 10 > sizeof sp) return;
+        memcpy(sp, disc, n); strcpy(sp + n, "/card.mcr");
+    } else {
+        const char *name = strrchr(disc, '/'); name = name ? name + 1 : disc;
+        size_t n = strlen(name) - 4, k = 10;
+        memcpy(sp, "/Data/PS1/", 10);
+        if (n + 15 > sizeof sp) return;
+        for (size_t i = 0; i < n; ++i) {
+            if (!strncmp(name + i, " (Disc ", 7) || !strncmp(name + i, " (disc ", 7)) {
+                size_t e = i; while (e < n && name[e] != ')') ++e;
+                if (e < n) { i = e; continue; }
+            }
+            sp[k++] = name[i];
+        }
+        strcpy(sp + k, ".mcr");
+        static const char *const ext[3] = { ".mcr", ".srm", ".mcd" };
+        for (int i = 0, m = 0; i < 3; ++i) if (gks_path(sa[i], disc, ext[i]) && strcmp(sa[i], sp)) alt[m++] = sa[i];
+    }
+    gks_add_placed(sp, alt, card_region, card_place);
+}
+
 int nano_example_main(const struct nanoos_api *api) {
     rpt_mirror_forget_heap();
     A = api;
@@ -464,6 +499,7 @@ int nano_example_main(const struct nanoos_api *api) {
     text("\nSTART us "); word(A->usec() - t0); text("disc bytes "); word(st[7]); text("windows/us/errors "); word(st[2]); word(st[3]); word(st[4]);
     { uint32_t u, f, l, b; nano_heap_stats(&u, &f, &l, &b); text("\nHEAP used/free/largest "); word(u); word(f); word(l); }
     if (err) { text("\nPS1 FAIL "); text(err); text("\n"); publish(); return 1; }
+    card_open(discs[slot]);
     text(ps1_core_period() == 20000u ? "\nREGION PAL" : "\nREGION NTSC");
     publish();
 #if defined(NANO_EMU_FILES_ADDR) || defined(PS1_STATE_AUTOLOAD)   /* emulator tests only: device builds never auto-load a save state (saves are out of v1) */
@@ -548,6 +584,7 @@ int nano_example_main(const struct nanoos_api *api) {
         uint32_t a = A->usec(); io_sum += a - io0;
         ps1_core_frame(keys);
         ps1gpu_frame();
+        gks_poll();
         if (frames >= 1) show_name = 0;   /* two frames done: stop drawing marks over the game */
         uint32_t b = A->usec();
         if (frames < 3) ps1_host_mark("loop: audio");
@@ -729,6 +766,7 @@ int nano_example_main(const struct nanoos_api *api) {
         dlog_write();
     }
     nano_app_audio_stop();
+    gks_flush();
     ps1gpu_stop();
     if (gk.debug) {   /* speed page on exit, so a photo carries the numbers (RAM reports do not survive disk mode) */
         static char sl[15][52]; const char *sv[15]; uint32_t pf[6]; ps1_core_prof(pf);

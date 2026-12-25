@@ -59,6 +59,10 @@ void *nano_fs_read_all(const char *path, uint32_t *out_size);
 int nano_fs_save_open(const char *path, uint32_t game_id, uint32_t schema);
 int nano_fs_save_load(void *buf, uint32_t cap, uint32_t *len);
 int nano_fs_save_store(const void *buf, uint32_t len);
+/* Overwrites four distinct whole 4 KiB sectors (numbers from the file's start) of an existing file
+ * with data16k (4-byte aligned) in one flash program: after a power loss all four are new or none.
+ * 0 on success; after a failure no more writes work until the next mount. */
+int nano_fs_write_page(nano_file_t *f, const uint32_t sector[4], const void *data16k);
 
 #ifdef __cplusplus
 }

@@ -14,6 +14,7 @@ const uint32_t *nes_core_palette(void);
 unsigned nes_core_period(void);                              /* microseconds per frame */
 unsigned nes_core_audio(int16_t *out, unsigned max, unsigned *rate);   /* drain stereo pairs */
 unsigned nes_core_info(unsigned what);                       /* 0 mapper, 1 prg bytes, 2 chr bytes, 3 cpu errors */
+uint8_t *nes_core_save(uint32_t *size);                     /* battery RAM, 0 bytes without one */
 #ifdef __cplusplus
 }
 #endif

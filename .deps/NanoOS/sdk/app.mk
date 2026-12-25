@@ -36,6 +36,7 @@ SDK_OBJS := \
 	$(BUILD)/sdk/start.o \
 	$(BUILD)/sdk/nano_app.o \
 	$(BUILD)/sdk/nano_fs.o \
+	$(BUILD)/sdk/nano_saves.o \
 	$(BUILD)/sdk/nano_heap.o \
 	$(BUILD)/sdk/nano_flight.o \
 	$(BUILD)/sdk/nano_cpp.o \
@@ -65,6 +66,9 @@ $(BUILD)/sdk/nano_app.o: $(NANO_SDK)/src/nano_app.c | $(BUILD)/sdk
 
 $(BUILD)/sdk/nano_fs.o: $(NANO_SDK)/src/nano_fs.c | $(BUILD)/sdk
 	$(CC) $(SDK_CFLAGS) -I$(NANO_SDK)/src -I$(NANO_SDK)/include/libc -c $< -o $@
+
+$(BUILD)/sdk/nano_saves.o: $(NANO_SDK)/src/nano_saves.c | $(BUILD)/sdk
+	$(CC) $(SDK_CFLAGS) -O2 -I$(NANO_SDK)/include/libc -c $< -o $@
 
 $(BUILD)/sdk/nano_heap.o: $(NANO_SDK)/src/nano_heap.c | $(BUILD)/sdk
 	$(CC) $(SDK_CFLAGS) -O2 -mfpu=vfpv3-d16 -mfloat-abi=softfp -fno-math-errno -I$(NANO_SDK)/include/libc -c $< -o $@

@@ -73,19 +73,32 @@ Just drop the files in. The file name (without the extension) is the name you se
 - Use plain, unzipped game files. Interleaved `.smd` Genesis files don't work. PS1 games need to be single-track BIN/CUE
 - If Arcade finds no games, scroll down: it lists what it sees in your `Data` folders
 
-### Game Boy battery saves
+### Saved games
 
-For a game under its own name, saving needs a save file beside it: same name, ending `.sav`, exactly 32 KB of zeroes. Arcade never creates or resizes files. On a Mac or Linux:
+*Not in version 1.1; in builds made after it.*
 
-```sh
-dd if=/dev/zero of="/Volumes/iPod/Data/GameBoy/Tetris.sav" bs=32768 count=1
-```
+Games save the way they did on the real console: battery saves on cartridges, memory cards on PS1. Save inside the game as usual and it's there next time. There's nothing to set up.
 
-A `.sav` from another emulator is left untouched and isn't loaded.
+Each save is an ordinary file next to the game, in the format other emulators use:
+
+| Console | File |
+|---|---|
+| GB / GBC, NES, GBA | `Game.sav` |
+| SNES, Genesis, Master System, Game Gear | `Game.srm` |
+| PS1 | `Data/PS1/Game.mcr`, a memory card for each game. All discs of a game share it |
+| N64 | `Game.eep`, `.sra` or `.fla`, whichever the game uses, and `Game.mpk` for the Controller Pak |
+
+- **To copy saves off the iPod,** open Arcade once first. A game's latest save goes into its file the next time Arcade opens
+- **To bring in a save,** copy it next to the game with the same name as the game. If a console uses `.sav`, `.srm` works too, and the other way round. PS1 also reads `.mcd`
+- If you replace a save file while Arcade still holds a newer save of its own, yours stays and Arcade's goes beside it as `Game (Arcade).sav`
+- After saving in a game, give it a few seconds, or press Home or ☰, before you switch the iPod off
+- If the ☰ menu shows a red note such as "SAVING IS OFF", restart the iPod and open Arcade again
+- Arcade keeps saves in `Data/ArcadeSaves.bin` (1.7 MB) until they reach their files. Don't delete it
+- The clock in Game Boy games such as Pokémon Gold isn't saved
 
 ### Numbered folders
 
-The older layout still works: `Games/00/cart.bin`, `Games/01/cart.bin` … (`cart.sfc` for SNES) in the console's folder, up to 12 for SNES and NES, 8 for GBA, 32 for GB and 6 for Genesis. Arcade reads each name from the game itself, or from a `library.txt` next to the `Games` folder with one name per line, in folder order. A Game Boy save here is `save.bin` next to `cart.bin`.
+The older layout still works: `Games/00/cart.bin`, `Games/01/cart.bin` … (`cart.sfc` for SNES) in the console's folder, up to 12 for SNES and NES, 8 for GBA, 32 for GB and 6 for Genesis. Arcade reads each name from the game itself, or from a `library.txt` next to the `Games` folder with one name per line, in folder order. Saves here go next to `cart.bin` as `cart.sav` or `cart.srm`; an older Game Boy `save.bin` is still read.
 
 Here's what it looks like with a few games:
 

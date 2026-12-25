@@ -28,3 +28,4 @@ int ps1_host_pread(void *f, uint32_t offset, void *dest, uint32_t length);   /* 
 void ps1_host_close(void *f);
 uint32_t ps1_host_usec(void);
 void ps1_host_mark(const char *s);   /* append a line to the report and publish it now */
+char *ps1_core_card(void);   /* memory card 1, 128 KiB */

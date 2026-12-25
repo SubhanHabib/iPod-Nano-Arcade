@@ -11,6 +11,7 @@
 #include "gba_core.h"
 #include "nano_ui.h"
 #include "gamekit.h"   /* nano-gamekit: controls, portrait, pause menu */
+#include "saves.h"
 
 static const struct nanoos_api *A;
 
@@ -186,6 +187,8 @@ static int pick(void) {
 }
 
 /* ---------- main ---------- */
+/* the cartridge's SRAM, flash or EEPROM */
+static uint8_t *save_region(uint32_t loaded, uint32_t *size) { return gba_core_save(loaded, size); }
 int nano_example_main(const struct nanoos_api *api) {
     rpt_mirror_forget_heap();
     A = api;
@@ -235,6 +238,11 @@ int nano_example_main(const struct nanoos_api *api) {
     ui_meter_t meter = {0};
     int ok = 1;
     uint32_t shown = 0, skipped = 0, redraw = 0; unsigned skip_run = 0;
+    {   /* the save beside the game, by the name other emulators use */
+        static char sp[NSV_PATH_MAX], sa[NSV_PATH_MAX];
+        const char *alt[] = { gks_path(sa, slots[slot], ".srm") ? sa : 0, 0 };
+        if (gks_path(sp, slots[slot], ".sav")) gks_add_placed(sp, alt, save_region, gba_core_save_place);
+    }
     for (;;) {
         nano_input_t in;
         nano_app_poll_input(&in);
@@ -280,6 +288,7 @@ int nano_example_main(const struct nanoos_api *api) {
         emu_sum += emu; if (emu > emu_max) emu_max = emu;
         blit_sum += d - c; wait_sum += c - b;
         ++frames;
+        gks_poll();
         next += period;
         int32_t slack = (int32_t)(next - A->usec());
         if (slack > 0) { while ((int32_t)(next - A->usec()) > 0) { A->lcd_service(); nano_app_audio_service(); } }
@@ -298,6 +307,7 @@ int nano_example_main(const struct nanoos_api *api) {
     }
     uint32_t secs = (A->usec() - started) / 1000000u;
     nano_app_audio_stop();
+    gks_flush();
     uint32_t s[6]; gba_core_state(s);
     text("\nRUN frames "); word(frames); text("secs "); word(secs); text("skipped "); word(skipped);
     if (frames) { text("emu_avg "); word(emu_sum / frames); text("max "); word(emu_max);

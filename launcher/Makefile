@@ -5,7 +5,7 @@
 ARCADE_DATA  ?= Arcade
 ARCADE_NAME  ?= Arcade
 APP_NAME     := nanoosarcade
-SRCS         := boot.c
+SRCS         := boot.c saves.c
 GL_SURFACE   := 1
 EXTRA_CFLAGS += -mno-unaligned-access -DGAME_PATH='"/Apps/Data/$(ARCADE_DATA)/game.bin"'
 EXTRA_CFLAGS += -DKERNEL_PATH='"/Apps/Data/$(ARCADE_DATA)/kernel.bin"' -DCONSOLE_NAME='"$(ARCADE_NAME)"'

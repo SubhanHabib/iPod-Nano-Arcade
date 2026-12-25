@@ -38,7 +38,7 @@
 #define RAM_BYTES   n64_ram_bytes   /* 4 MB, or 8 MB in n64_ram_ext (Expansion Pak) */
 #define TC_BYTES    (1u << NANO_TC_BITS)
 #define STACK_BYTES 0x40000u
-#define SAVE_BYTES  (0x800u + 0x8000u + 0x20000u)   /* EEPROM 16K, SRAM, flash */
+#define SAVE_BYTES  (0x800u + 0x8000u + 0x20000u + 0x8000u)   /* EEPROM 16K, SRAM, flash, Controller Pak */
 #define PAGE        32768u
 
 /* ---------------- frontend globals the core expects ---------------- */
@@ -300,16 +300,29 @@ void nano_rom_dma(uint8_t *dram, uint32_t dram_addr, uint32_t cart_addr, uint32_
     rom_dma_copy(dram, dram_addr, cart_addr, length, rom_size);
 }
 
+#include "device/controllers/paks/mempak.h"
+#include "eeprom16.h"
+/* the byte-order helpers of main/util.c (not built here) that mempak.c needs */
+uint8_t load_beu8(const unsigned char *p) { return p[0]; }
+uint16_t load_beu16(const unsigned char *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+void store_beu8(uint8_t v, unsigned char *p) { p[0] = v; }
+void store_beu16(uint16_t v, unsigned char *p) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+void store_beu32(uint32_t v, unsigned char *p) { store_beu16((uint16_t)(v >> 16), p); store_beu16((uint16_t)v, p + 2); }
 /* ---------------- backends ---------------- */
 static uint32_t pad_input;
 static m64p_error get_input(void *cin, uint32_t *value) { (void)cin; *value = pad_input; return M64ERR_SUCCESS; }
 static const struct controller_input_backend_interface icin = { get_input };
 
 struct mem_storage { uint8_t *data; size_t size; };
-static struct mem_storage eep_st, sra_st, fla_st;
+static struct mem_storage eep_st, sra_st, fla_st, pak_st;
+static struct mempak pak;
+static unsigned save_used;   /* bit per kind the game has written */
 static uint8_t *st_data(const void *s) { return ((const struct mem_storage *)s)->data; }
 static size_t st_size(const void *s) { return ((const struct mem_storage *)s)->size; }
-static void st_save(void *s, size_t start, size_t size) { (void)s; (void)start; (void)size; }
+static void st_save(void *s, size_t start, size_t size) {
+    (void)start; (void)size;
+    save_used |= s == &eep_st ? 1u : s == &sra_st ? 2u : s == &fla_st ? 4u : 8u;
+}
 static const struct storage_backend_interface istorage = { st_data, st_size, st_save };
 
 static time_t clock_time(void *c) { (void)c; return 946684800; }   /* 1 Jan 2000 */
@@ -520,7 +533,7 @@ int n64_open(void)
     memset(&ROM_PARAMS, 0, sizeof ROM_PARAMS);
     memset(&ROM_SETTINGS, 0, sizeof ROM_SETTINGS);
     ROM_PARAMS.systemtype = n64_pal() ? SYSTEM_PAL : SYSTEM_NTSC;
-    ROM_SETTINGS.savetype = SAVETYPE_EEPROM_4K;
+    ROM_SETTINGS.savetype = SAVETYPE_EEPROM_4K;   /* the EEPROM's size: eep16 below */
     ROM_SETTINGS.countperop = 2;
 #if N64_MK64_NOAUDIO
     n64_mk64_noaudio = memcmp(ROM_HEADER.Name, "MARIOKART64", 11) == 0 && ((const uint8_t *)rom_head)[0x3e ^ S8] == 'E'
@@ -538,9 +551,17 @@ int n64_open(void)
     memset(sp_mem, 0, sizeof sp_mem);
     memset(pif_mem, 0, sizeof pif_mem);
     memset(saves, 0xff, SAVE_BYTES);
-    eep_st.data = saves; eep_st.size = 0x200;
+    save_used = 0;
+    int eep16 = 0;
+    for (unsigned i = 0; i < sizeof eeprom16 / sizeof eeprom16[0]; ++i)
+        if (rom_head[4] == eeprom16[i][0] && rom_head[5] == eeprom16[i][1]) eep16 = 1;
+    eep_st.data = saves; eep_st.size = eep16 ? 0x800 : 0x200;
     sra_st.data = saves + 0x800; sra_st.size = 0x8000;
     fla_st.data = saves + 0x8800; fla_st.size = 0x20000;
+    pak_st.data = saves + 0x28800; pak_st.size = MEMPAK_SIZE;
+    static const uint32_t pak_serial[6] = { 0x4e414e4fu, 1, 2, 3, 4, 5 };
+    format_mempak(pak_st.data, pak_serial, DEFAULT_MEMPAK_DEVICEID, DEFAULT_MEMPAK_BANKS, DEFAULT_MEMPAK_VERSION);
+    init_mempak(&pak, &pak_st, &istorage);
 
     memset(&gfx, 0, sizeof gfx); memset(&audio, 0, sizeof audio);
     memset(&input, 0, sizeof input); memset(&rsp, 0, sizeof rsp);
@@ -556,7 +577,7 @@ int n64_open(void)
     memset(jbds, 0, sizeof jbds); memset(ijbds, 0, sizeof ijbds);
     for (unsigned i = 0; i < GAME_CONTROLLERS_COUNT; ++i) {
         init_game_controller(&g_dev.controllers[i], &g_standard_controller_flavor,
-                             NULL, &icin, NULL, NULL);
+                             NULL, &icin, i == 0 ? &pak : NULL, i == 0 ? &g_imempak : NULL);
         if (i == 0) { jbds[i] = &g_dev.controllers[i]; ijbds[i] = &g_ijoybus_device_controller; }
     }
     for (unsigned i = GAME_CONTROLLERS_COUNT; i < PIF_CHANNELS_COUNT; ++i) {
@@ -574,7 +595,7 @@ int n64_open(void)
                 vi_expected_refresh_rate_from_tv_standard(ROM_PARAMS.systemtype),
                 NULL, &iclock,
                 rom_bytes,
-                JDT_EEPROM_4K, &eep_st, &istorage,
+                eep16 ? JDT_EEPROM_16K : JDT_EEPROM_4K, &eep_st, &istorage,
                 MX29L1100_ID, &fla_st, &istorage,
                 &sra_st, &istorage,
                 NULL, NULL, 0, NULL, NULL);
@@ -675,4 +696,13 @@ struct tm *localtime(const time_t *t)
     memset(&tm, 0, sizeof tm);
     tm.tm_year = 100; tm.tm_mday = 1; tm.tm_wday = 6;
     return &tm;
+}
+
+/* The four kinds of save, as mupen64plus and Project64 keep them in files: 0 EEPROM (always 2 KiB),
+ * 1 SRAM, 2 flash, 3 Controller Pak. 0 bytes until the game writes one or a file was read. */
+uint8_t *n64_save(unsigned kind, uint32_t loaded, uint32_t *size)
+{
+    static const uint32_t at[4] = { 0, 0x800, 0x8800, 0x28800 }, bytes[4] = { 0x800, 0x8000, 0x20000, 0x8000 };
+    *size = saves && (loaded || (save_used >> kind & 1u)) ? bytes[kind] : 0;
+    return saves + at[kind];
 }

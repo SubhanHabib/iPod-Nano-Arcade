@@ -11,6 +11,7 @@
 #include "nes_core.h"
 #include "nano_ui.h"
 #include "gamekit.h"   /* nano-gamekit: controls, portrait, pause menu */
+#include "saves.h"
 
 static const struct nanoos_api *A;
 
@@ -177,6 +178,8 @@ static unsigned autoplay(uint32_t f) {
 }
 #endif
 
+/* the cartridge's battery memory */
+static uint8_t *save_region(uint32_t loaded, uint32_t *size) { (void)loaded; return nes_core_save(size); }
 int nano_example_main(const struct nanoos_api *api) {
     rpt_mirror_forget_heap();
     A = api;
@@ -236,6 +239,11 @@ int nano_example_main(const struct nanoos_api *api) {
     uint32_t next = A->usec(), started = next;
     ui_meter_t meter = {0};
     uint32_t redraw = 0;   /* frames to repaint fully after the menu */
+    {   /* the save beside the game, by the name other emulators use */
+        static char sp[NSV_PATH_MAX], sa[NSV_PATH_MAX];
+        const char *alt[] = { gks_path(sa, carts[slot], ".srm") ? sa : 0, 0 };
+        if (gks_path(sp, carts[slot], ".sav")) gks_add(sp, alt, save_region);
+    }
     for (;;) {
         nano_input_t in;
         nano_app_poll_input(&in);
@@ -278,6 +286,7 @@ int nano_example_main(const struct nanoos_api *api) {
         emu_sum += emu; if (emu > emu_max) emu_max = emu;
         blit_sum += d - c;
         ++frames;
+        gks_poll();
         next += period;
         int32_t slack = (int32_t)(next - A->usec());
         if (slack > 0) { while ((int32_t)(next - A->usec()) > 0) { A->lcd_service(); nano_app_audio_service(); } }
@@ -293,6 +302,7 @@ int nano_example_main(const struct nanoos_api *api) {
     }
     uint32_t secs = (A->usec() - started) / 1000000u;
     nano_app_audio_stop();
+    gks_flush();
     text("\nRUN frames "); word(frames); text("secs "); word(secs);
     if (frames) { text("emu_avg "); word(emu_sum / frames); text("max "); word(emu_max); text("blit_avg "); word(blit_sum / frames); }
     text("late "); word(late); text("touch_max "); word(touches_max);

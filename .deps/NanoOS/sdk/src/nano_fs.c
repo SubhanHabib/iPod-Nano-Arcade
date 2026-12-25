@@ -212,6 +212,24 @@ int nano_fs_save_store(const void *buf, uint32_t len) {
     return 0;
 }
 
+/* Overwrite four whole 4 KiB sectors of an existing file in one step (nano_fs.h). */
+int nano_fs_write_page(nano_file_t *f, const uint32_t sector[4], const void *data16k) {
+    if (!f || !sector || !data16k || !g_mounted) return -1;
+    for (unsigned i = 0; i < 4; ++i) {
+        if (((uint64_t)sector[i] + 1u) * 4096u > f->file.fork.size) return -1;
+        for (unsigned j = 0; j < i; ++j) if (sector[i] == sector[j]) return -1;
+    }
+#ifdef NANO_EMU_FILES_ADDR
+    if (f->emu) {   /* NanoEmu: into the RAM table */
+        for (unsigned i = 0; i < 4; ++i)
+            memcpy((uint8_t *)(uintptr_t)f->emu + sector[i] * 4096u, (const uint8_t *)data16k + i * 4096u, 4096u);
+        return 0;
+    }
+#endif
+    int rc = ns_game_write_page(g_ns_game, &f->file, sector, data16k);
+    return rc ? (rc < 0 ? rc : -1) : 0;
+}
+
 /* Mount diagnostics for reports: strict rc, stage, detail, sectors, reads, errors, partition
  * prefix (sectors), partition rc, context block, roots, replay pages, mount us. */
 void nano_fs_record(uint32_t out[16]) {

@@ -17,6 +17,7 @@
  * (if any), checks it reached the disk, and boots in the same launch.
  */
 #include "hb_sdk.h"
+#include "saves.h"
 #include "hb_heap.h"
 #include "hb_gl_surface.h"
 #include "gl.h"
@@ -563,7 +564,7 @@ void gl_app_frame(int w, int h, uint32_t frame)
     case ST_EXPORT:
         export_report(); mark("3-export-done");
         s_progress = 20;
-        s_wait = s_saved_report ? SETTLE_FRAMES : 0;
+        s_wait = saves_export() || s_saved_report ? SETTLE_FRAMES : 0;   /* before the kernel reads the disk */
         s_step = ST_SETTLE;
         break;
     case ST_SETTLE:

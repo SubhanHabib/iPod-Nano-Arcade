@@ -2,8 +2,8 @@
  * game scaled to 266x240 (nearest neighbour, centred) in landscape with touch
  * controls over it. Home quits back to NanoOS (saving battery RAM first).
  * Library: /Data/GameBoy/library.txt (one name per line) and
- * /Data/GameBoy/Games/NN/cart.bin, optional NN/save.bin (32 KiB, zero-filled); from Arcade
- * also any file it names, saved to "<name>.sav" beside it when that file exists.
+ * /Data/GameBoy/Games/NN/cart.bin, saved to NN/save.sav; from Arcade also any file it names,
+ * saved to "<name>.sav" beside it.
  * A report goes to the RAM mirrors (exported by the next NanoOS launch). */
 #include "nano_app.h"
 #include "nano_fs.h"
@@ -14,6 +14,7 @@
 #include "gb_core.h"
 #include "nano_ui.h"
 #include "gamekit.h"   /* nano-gamekit: controls, portrait, pause menu */
+#include "saves.h"
 
 static const struct nanoos_api *A;
 
@@ -186,16 +187,6 @@ static int arcade_game(void) {
     names[0][k] = 0;
     return 1;
 }
-/* The battery save: a slot's NN/save.bin; for a file under its own name, "<name>.sav" beside it.
- * Either is only used if it already exists (32 KiB, blank or written by us). */
-static int save_path(char *out, unsigned cap, int i) {
-    if (lib_slot[i] >= 0) { slot_path(out, lib_slot[i], "save.bin"); return 1; }
-    size_t n = strlen(paths[i]), dot = n;
-    while (dot && paths[i][dot - 1] != '.' && paths[i][dot - 1] != '/') --dot;
-    if (!dot || paths[i][dot - 1] != '.' || dot + 4 > cap) return 0;
-    memcpy(out, paths[i], dot); memcpy(out + dot, "sav", 4);
-    return 1;
-}
 static int pick(int count) {
     if (gk_arcade()) return 0;   /* arcade_game filled entry 0 */
 #ifdef NANO_EMU_FILES_ADDR
@@ -216,14 +207,11 @@ static int pick(int count) {
     return r < 0 ? -2 : r;
 }
 
-/* ---------- battery saves (only when the save file exists) ---------- */
-static int save_ok;
-static uint32_t save_writes, save_fails;
-static void save_now(void) {
+/* the cartridge's battery memory */
+static uint8_t *save_region(uint32_t loaded, uint32_t *size) {
     size_t n; uint8_t *ram = gb_core_ram(&n);
-    if (!save_ok || !gb_core_ram_dirty() || n > NANO_FS_SAVE_MAX) return;
-    if (nano_fs_save_store(ram, (uint32_t)n) == 0) { gb_core_ram_clean(); ++save_writes; }
-    else { ++save_fails; save_ok = 0; }
+    (void)loaded; *size = gb_core_has_battery() ? (uint32_t)n : 0;
+    return ram;
 }
 
 int nano_example_main(const struct nanoos_api *api) {
@@ -274,28 +262,17 @@ int nano_example_main(const struct nanoos_api *api) {
     }
     text(gb_core_is_color() ? "\nMODE CGB" : "\nMODE DMG");
 
-    /* battery RAM: save_path(), keyed by the header (title, checksums) */
-    size_t ram_n; uint8_t *ram = gb_core_ram(&ram_n);
-    char sp[264];
-    if (gb_core_has_battery() && ram_n <= NANO_FS_SAVE_MAX && save_path(sp, sizeof sp, slot)) {
-        uint32_t id = 2166136261u;
-        for (unsigned i = 0x134; i < 0x150; ++i) id = (id ^ rom[i]) * 16777619u;
-        id |= 1u;
-        int orc = nano_fs_save_open(sp, id, (uint32_t)ram_n);
-        text("\nSAVE open "); word((uint32_t)orc);
-        if (orc >= 0) {
-            save_ok = 1;
-            uint32_t len = 0;
-            if (orc == 0 && nano_fs_save_load(ram, (uint32_t)ram_n, &len) == 0 && len == ram_n) text("loaded ");
-            gb_core_ram_clean();
-        }
+    {   /* "Game.sav" beside the game; a numbered slot had save.bin before */
+        static char sp[NSV_PATH_MAX], sa[NSV_PATH_MAX], sb[NSV_PATH_MAX];
+        const char *alt[] = { gks_path(sa, paths[slot], ".srm") ? sa : 0, 0, 0 };
+        if (alt[0] && lib_slot[slot] >= 0) { slot_path(sb, lib_slot[slot], "save.bin"); alt[1] = sb; }
+        if (gks_path(sp, paths[slot], ".sav")) gks_add(sp, alt, save_region);
     }
     publish();
 
     scale_tables();
     uint32_t frames = 0, emu_sum = 0, emu_max = 0, blit_sum = 0, late = 0, touches_max = 0, faults = 0;
-    uint32_t next = A->usec(), started = next, last_dirty = 0, last_save = next;
-    int was_dirty = 0;
+    uint32_t next = A->usec(), started = next;
     uint32_t redraw = 0;
     ui_meter_t meter = {0};
     for (;;) {
@@ -308,7 +285,7 @@ int nano_example_main(const struct nanoos_api *api) {
             uint32_t p0 = A->usec();
             if (gk_menu() == GK_EXIT) break;
             uint32_t away = A->usec() - p0;
-            started += away; last_save += away; last_dirty += away; next = A->usec();   /* the pause is not play time */
+            started += away; next = A->usec();   /* the pause is not play time */
             meter = (ui_meter_t){0}; redraw = 3;
             continue;
         }
@@ -338,13 +315,7 @@ int nano_example_main(const struct nanoos_api *api) {
         emu_sum += emu; if (emu > emu_max) emu_max = emu;
         blit_sum += d - c;
         ++frames;
-        /* autosave: cartridge RAM changed, then stayed quiet for 2 s (at most every 20 s) */
-        if (save_ok) {
-            int dirty = gb_core_ram_dirty();
-            if (dirty && !was_dirty) last_dirty = d;
-            was_dirty = dirty;
-            if (dirty && d - last_dirty > 2000000u && d - last_save > 20000000u) { save_now(); last_save = A->usec(); was_dirty = 0; next = A->usec(); }
-        }
+        gks_poll();
         next += GB_PERIOD_US;
         int32_t slack = (int32_t)(next - A->usec());
         if (slack > 0) { while ((int32_t)(next - A->usec()) > 0) { A->lcd_service(); nano_app_audio_service(); } }
@@ -358,12 +329,12 @@ int nano_example_main(const struct nanoos_api *api) {
         }
     }
     nano_app_audio_stop();
-    save_now();
+    gks_flush();
     uint32_t secs = (A->usec() - started) / 1000000u;
     text("\nRUN frames "); word(frames); text("secs "); word(secs);
     if (frames) { text("emu_avg "); word(emu_sum / frames); text("max "); word(emu_max); text("blit_avg "); word(blit_sum / frames); }
     text("late "); word(late); text("touch_max "); word(touches_max); text("fault "); word(faults);
-    text("\nSAVE writes/fails "); word(save_writes); word(save_fails);
+    text("\nSAVE writes/fails "); word(gks.writes); word(gks.fails);
     text("\nAUDIO ok/rate/resyncs "); word(audio_ok); word(audio_rate); word(audio_resyncs);
     text(frames >= 60 ? "\nGB PASS\n" : "\nGB FAIL run\n");
     publish();

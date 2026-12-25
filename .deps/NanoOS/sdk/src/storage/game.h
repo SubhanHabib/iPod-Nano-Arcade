@@ -47,4 +47,7 @@ int ns_game_read(struct ns_game *,const struct ns_file *,uint64_t offset,void *,
 int ns_game_save_open(struct ns_game *,const char *path,uint32_t game_id,uint32_t schema);
 int ns_game_save_load(struct ns_game *,void *,uint32_t capacity,uint32_t *length);
 int ns_game_save_store(struct ns_game *,const void *,uint32_t length);
+/* Overwrites four distinct whole 4 KiB sectors of an existing file with one 16 KiB page (one
+ * flash program: all four change or none), then reads them back. data is 4-byte aligned. */
+int ns_game_write_page(struct ns_game *,const struct ns_file *,const uint32_t sector[4],const void *data16384);
 #endif

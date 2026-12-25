@@ -112,10 +112,25 @@ int gba_core_frame(unsigned pad, int16_t *samples, unsigned max_frames, unsigned
 }
 
 const uint16_t *gba_core_pixels(void) { return screen; }
-uint8_t *gba_core_battery(size_t *size) { *size = sizeof(gamepak_backup); return gamepak_backup; }
 void gba_core_state(uint32_t out[6]) {
     out[0] = reg[REG_PC]; out[1] = reg[REG_CPSR]; out[2] = gba_cache_syncs;
     out[3] = (uint32_t)((uintptr_t)rom_translation_ptr - (uintptr_t)rom_translation_cache);
     out[4] = (uint32_t)((uintptr_t)ram_translation_ptr - (uintptr_t)ram_translation_cache);
     out[5] = gamepak_buffer_count;
+}
+/* The save as other emulators keep it: 512 B or 8 KiB EEPROM (kept past the flash here), 32 KiB
+ * SRAM, 64 or 128 KiB flash. A game without a known type shows it at its first access. */
+extern u32 backup_type, backup_type_reset, flash_bank_cnt, eeprom_size;
+uint8_t *gba_core_save(uint32_t loaded, uint32_t *size) {
+    u32 type = backup_type != BACKUP_UNKN ? backup_type : backup_type_reset;
+    if (type == BACKUP_EEPROM) {
+        *size = eeprom_size != EEPROM_512_BYTE || loaded > 512u ? 0x2000u : 0x200u;
+        return gamepak_backup + 0x20000;
+    }
+    *size = type == BACKUP_SRAM ? 0x8000u : type != BACKUP_FLASH ? 0 : flash_bank_cnt == FLASH_SIZE_128KB ? 0x20000u : 0x10000u;
+    return gamepak_backup;
+}
+void gba_core_save_place(const uint8_t *data, uint32_t size) {
+    if (size <= 0x2000u) memcpy(gamepak_backup + 0x20000, data, size);
+    else memcpy(gamepak_backup, data, size > 0x20000u ? 0x20000u : size);
 }

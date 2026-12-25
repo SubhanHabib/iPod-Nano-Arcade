@@ -117,7 +117,20 @@ tools/emu-run.sh stable --selftest --script taps.txt --steps "w:9 s:game w:3 k:h
 Limits:
 - Touch: NanoOS booted without RetailOS does not set up the touch controller, so mouse and QMP touches never reach the app. Script the front end's taps instead. Each line of `--script FILE` (copied to `emu-script.txt`) is `seq ms x y hold_ms [dy]` in portrait pixels: `seq` 1 is the first front end run, 3 the run after the first game returns. Example: `1 4000 60 235 150` opens the GB card, then `1 5500 120 100 150` starts its first game.
 - Home: Home in a game goes back to the library. Home in the front end restarts the emulated iPod (that is "leave the app"). NanoEmu then reloads its boot state, so settings changed during the run are lost.
-- Saves: the RAM table is read-only, so cartridge saves are not written. Settings last only until a restart.
+- Saves: games save into `/Data/ArcadeSaves.bin` in the RAM table, so they last until the emulator quits. The iPod's flash writes and the launcher's copy to ordinary files are not part of this; they have their own tests (below).
 - QEMU: `build/qemu-system-arm` in the emulator folder needs Homebrew's capstone. The copy inside `dist/NanoEmu.app` brings its own libraries and is the default (`--qemu PATH` to change).
 - RetailOS route: with the snap6 snapshot (`~/Library/Application Support/NanoEmu/snapshot`), NanoEmu boots RetailOS. The real launcher, though, needs an app slot and reads the kernel and cores through RetailOS from the disk image (`ipod-disk.dd`, `nand-disk=`), which is not part of the snapshot. Until that image exists, use the bare-metal route above.
 
+## Testing saves
+
+```sh
+tools/savetest/build.sh                  # NanoEmu kernel and cores (needs the PS1 and N64 libraries from step 2)
+tools/savetest/run.py                    # every console and save type, in NanoEmu
+tools/savetest/run.py -j 1 snes          # one case
+launcher/tests/test_saves.sh             # the launcher's copy to ordinary files, with power cuts
+cd .deps/NanoOS/runtime/storage          # the flash write, on a model of the flash
+cc -std=gnu11 -g -fsanitize=address,undefined -I. -I../../sdk/src/storage test_write_page.c \
+  ../../sdk/src/storage/{game,save}.c {sftl,disk,mount,handoff,hfs,fat,partition,write,reclaim,append,collect}.c -o /tmp/twp && /tmp/twp
+```
+
+`run.py` makes its own small cartridges (`carts.py`; no game data). Each adds one to a count in its save, once from nothing and once from a save file as another emulator writes it. The run waits for the save, presses Home, starts the game again and checks that the count goes on.

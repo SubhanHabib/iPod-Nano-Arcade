@@ -9,3 +9,4 @@ void md_core_frame(unsigned pad);
 const uint16_t *md_core_pixels(int view[4]);         /* 320x240 RGB565, pitch 320; view = left, top, width, lines */
 unsigned md_core_period(void);
 unsigned md_core_audio(int16_t *out, unsigned max, unsigned *rate);   /* drain stereo pairs */
+uint8_t *md_core_save(uint32_t *size);

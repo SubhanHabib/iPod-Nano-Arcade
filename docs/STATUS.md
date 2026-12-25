@@ -4,7 +4,7 @@ The living context file for anyone (person or agent) picking up work on Arcade. 
 update it in the same commit as any change that moves a feature, fixes a bug, changes what is on
 the test iPod, or opens a new problem. Newest facts win; delete what is no longer true.
 
-Last updated: 2026-12-18
+Last updated: 2026-12-25
 
 ## Where the work is
 
@@ -72,12 +72,28 @@ Rules for this repo:
   folder only), 1024 games, 255 bytes of path. Interleaved `.smd` is not supported.
 - The GB, NES, SNES, GBA, Genesis and SMS/GG cores open exactly the file Arcade picked, so they
   must be updated together with the front end (old cores only know the numbered slots).
-  Game Boy saves for a loose ROM go to `<rom name>.sav` beside it, only if that file already exists
-  (32768 bytes, zeroes). No other core has battery saves.
 - Tested 2026-12-18: scan and open on macOS-made FAT32 and HFS+ images (host), and in NanoEmu a
   launch of a loose, mostly accented file on each of GB, NES, SNES, GBA, Genesis, SMS, GG.
-  **Not yet tested on the iPod**, and no save write has been tried. `test_storage.py` stops while
+  **Not yet tested on the iPod**. `test_storage.py` stops while
   compiling `test_mount.c` (a warning in unchanged code); `test_fat.py` not run (no mtools).
+- **Native saves on all nine consoles** (2026-12-25, after 1.1, both apps): battery saves, and a
+  memory card per game on PS1, in ordinary files beside the games (list in the README). No save
+  states. How it works:
+  - NanoOS can only overwrite whole sectors of a file that exists, so games save into a fixed
+    holding file, `/Data/ArcadeSaves.bin` (12 slots, `sdk/include/nano_saves.h`,
+    `ns_game_write_page` in `sdk/src/storage/game.c`). A torn save leaves the one before it.
+  - The launcher makes that file and, each time Arcade opens, copies the saves to their own files
+    with RetailOS's file calls and reads them back (`launcher/saves.c`). Files on the disk are
+    therefore current only after Arcade has been opened again.
+  - The cores use `.deps/nano-gamekit/saves.h`: written 2 s after the last change, at most every
+    10 s, and on Home or pause. The pause menu shows a red note when saving has a problem.
+  - Not saved: the Game Boy clock (RTC). Only PS1 memory card 1 is kept.
+  - Tested on the Mac only: `tools/savetest` (28 runs in NanoEmu), `launcher/tests/test_saves.sh`,
+    `test_write_page.c`. **No save has been written on a real iPod.** Test there first with a Game
+    Boy game, then one of each console; have a backup of the iPod's `Data` folder.
+  - Launcher, front end and cores must be updated together. The kernel is unchanged (06b4afd6).
+    Built into `build/stage-stable` and `build/stage-beta`; the 1.1 trees are in
+    `build/stage-*.prev-1.1` on the owner's Mac, and the 1.1 zips do not have saves.
 - **0 games:** the disk report now starts with what `Data` and each console folder hold.
 - `nano_fs_read_only()` in the SDK. Arcade shows "Saving off until you restart the iPod" when the
   mount is read-only, and Rescan now retries a failed mount.

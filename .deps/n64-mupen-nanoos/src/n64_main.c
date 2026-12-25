@@ -1,7 +1,7 @@
 /* Nintendo 64 (Mupen64Plus: ARM dynarec CPU, HLE graphics on the MBX via gles2n64, or cxd4 RSP + rokuyon software RDP) on NanoOS: a game
  * picker for /Data/N64/*.z64, then the game scaled to 320x240 in the middle of the
  * landscape screen with touch controls (analog stick, D-pad, A, B, Z, L, R, C, Start)
- * and an FPS readout. Home quits back to NanoOS. No sound, no saves.
+ * and an FPS readout. Home quits back to NanoOS. No sound.
  * A report goes to the RAM mirrors (exported by the next NanoOS launch). */
 #include "nano_app.h"
 #include "nano_fs.h"
@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include "nano_ui.h"
 #include "gamekit.h"   /* nano-gamekit: controls, portrait, pause menu */
+#include "saves.h"
 #include "../engine/mupen/port.h"
 
 static const struct nanoos_api *A;
@@ -506,6 +507,20 @@ static void wait_home(uint32_t max_us) {
 }
 
 /* ---------- main ---------- */
+extern uint8_t *n64_save(unsigned kind, uint32_t loaded, uint32_t *size);
+static uint8_t *save_eep(uint32_t l, uint32_t *n) { return n64_save(0, l, n); }
+static uint8_t *save_sra(uint32_t l, uint32_t *n) { return n64_save(1, l, n); }
+static uint8_t *save_fla(uint32_t l, uint32_t *n) { return n64_save(2, l, n); }
+static uint8_t *save_mpk(uint32_t l, uint32_t *n) { return n64_save(3, l, n); }
+/* "Game.eep", ".sra", ".fla" and ".mpk" beside the game: only the kinds it uses are written */
+static void saves_open(int slot) {
+    static const struct { const char *ext; gks_region region; } kind[4] = {
+        { ".eep", save_eep }, { ".sra", save_sra }, { ".fla", save_fla }, { ".mpk", save_mpk } };
+    char p[128], sp[NSV_PATH_MAX];
+    path_of((unsigned)slot, p);
+    for (unsigned i = 0; i < 4; ++i) if (gks_path(sp, p, kind[i].ext)) gks_add(sp, 0, kind[i].region);
+}
+
 int nano_example_main(const struct nanoos_api *api) {
     rpt_mirror_forget_heap();
     A = api;
@@ -617,6 +632,7 @@ int nano_example_main(const struct nanoos_api *api) {
         ui_message(game_name, "The game would not start", "Press Home"); wait_home(60000000u);
         n64_close(); nano_fs_close(cart); return 1;
     }
+    saves_open(slot);
     text("\nGPU on/rc "); word((uint32_t)n64_gpu); word((uint32_t)n64_gpu_rc);
     text("diag "); for (int i = 0; i < 9; ++i) word(nano_gl_diag[i]); publish();
     const int pal = n64_pal();
@@ -653,6 +669,7 @@ int nano_example_main(const struct nanoos_api *api) {
             place(); controls_changed = 1; redraw = 3;
             continue;
         }
+        { static unsigned polled; if (polled != n64_frames) { polled = n64_frames; gks_poll(); } }
         unsigned keys = held;
 #ifdef NANO_EMU_FILES_ADDR
         {   /* NanoEmu has no touch: press Start, then A, now and then to get past the menus */
@@ -834,6 +851,7 @@ int nano_example_main(const struct nanoos_api *api) {
         }
     }
     uint32_t total = A->usec() - started;
+    gks_flush();
     text("\nEND secs "); word(total / 1000000u); text("VI "); word(n64_frames); text("pictures "); word(n64_pictures);
     text("pc "); word(n64_pc()); text("error "); word(n64_error); text("first_picture_us "); word(first_picture_us);
     text("rom reads/evict/read_us "); word(n64_rom_reads); word(n64_rom_evictions); word(read_us);

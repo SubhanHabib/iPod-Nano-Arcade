@@ -85,3 +85,5 @@ unsigned nes_core_info(unsigned what) {
     default: return (unsigned)emu->error_count();
     }
 }
+/* Battery memory for the save file; 0 bytes when the cartridge has none. */
+uint8_t *nes_core_save(uint32_t *size) { *size = emu->has_battery_ram() ? Nes_Emu::high_mem_size : 0; return emu->high_mem(); }

@@ -86,3 +86,25 @@ int ns_game_save_store(struct ns_game *g,const void *payload,uint32_t n){
  if(g->reclaim_enabled&&g->io.erase){uint32_t collected;int rc=ns_save_reclaim(&g->save,g->budget_us,&collected);g->reclaimed+=collected;if(rc)return rc;}
  return ns_save_store(&g->save,payload,n);
 }
+int ns_game_write_page(struct ns_game *g,const struct ns_file *file,const uint32_t sector[4],const void *data){
+ if(!g||!g->mounted)return NS_NOT_READY;
+ if(!file||!sector||!data||((uintptr_t)data&3u)||!external(g,data,16384))return NS_ARGUMENT;
+ if(g->mount.recovered_pages||g->mount.map.read_only)return NS_NOT_READY;
+ if(!g->io.program)return NS_UNSUPPORTED;
+ uint32_t lba[4],epoch[4];
+ for(unsigned i=0;i<4;++i){
+  int rc=ns_hfs_sector(&g->fs,file,(uint64_t)sector[i]*4096u,lba+i);if(rc)return rc;
+  rc=ns_disk_read(&g->disk,lba[i],g->slots);if(rc)return rc;
+  epoch[i]=g->disk.last_rec[3];
+ }
+ if(!g->append.active){int rc=ns_append_open(&g->append,&g->writer,&g->mount.map,g->states,g->leases,sizeof g->leases,&g->io,g->stage,g->stage_record,g->scratch,g->scratch_record,g->budget_us,0);if(rc)return rc;}
+ int rc=ns_append_page(&g->append,lba,epoch,data);if(rc)return rc;
+ ns_disk_invalidate(&g->disk);
+ for(unsigned i=0;i<4;++i){
+  const uint32_t *want=(const uint32_t *)data+i*1024u;
+  rc=ns_disk_read(&g->disk,lba[i],g->slots);
+  for(unsigned k=0;!rc&&k<1024;++k)if(g->slots[k]!=want[k])rc=NS_VERIFY;
+  if(rc){g->append.poisoned=1;g->writer.poisoned=1;g->mount.map.ready=0;return rc;}
+ }
+ return 0;
+}

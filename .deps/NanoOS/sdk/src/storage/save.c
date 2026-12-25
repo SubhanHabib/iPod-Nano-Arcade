@@ -49,8 +49,7 @@ int ns_save_open(struct ns_save *s,struct ns_hfs *fs,struct ns_disk *disk,struct
  for(unsigned i=0;i<8;++i){rc=ns_hfs_sector(fs,&s->file,i*4096u,s->lba+i);if(rc)return rc;
   for(unsigned j=0;j<i;++j)if(s->lba[i]==s->lba[j])return NS_CONFLICT;
   rc=ns_disk_read(disk,s->lba[i],slots);if(rc){s->epoch_missing=1;continue;}
-  uint32_t vba;rc=ns_sftl_lookup(disk->map,s->lba[i],&vba);if(rc)return rc;
-  s->epoch[i]=disk->record[(vba&3u)*4u+3];
+  s->epoch[i]=disk->last_rec[3]; /* this sector's own record: disk->record is cache slot 0 only */
  }
  rc=scan(s);if(rc!=0&&rc!=NS_NOT_FOUND)return rc;
  s->opened=1;return rc==NS_NOT_FOUND?NS_SAVE_EMPTY:0;

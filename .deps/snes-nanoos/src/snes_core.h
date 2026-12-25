@@ -13,3 +13,4 @@ const uint16_t *sn_core_pixels(int view[4]);         /* RGB565, pitch SN_PITCH; 
 unsigned sn_core_period(void);                       /* microseconds per frame */
 unsigned sn_core_audio(int16_t *out, unsigned max, unsigned *rate);   /* drain stereo pairs */
 const char *sn_core_title(void);
+uint8_t *sn_core_save(uint32_t *size);
