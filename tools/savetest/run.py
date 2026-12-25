@@ -87,6 +87,7 @@ class Emu:
         for l in open(self.dir + '/files/load-args'):
             args += ['-device', l.strip()]
         args += ['-display', 'none', '-serial', 'none', '-monitor', 'none', '-qmp', f'unix:{sock},server,nowait']
+        args += __import__('shlex').split(os.environ.get('SAVETEST_QEMU_ARGS', ''))   # e.g. -plugin tools/insncount/insncount.dylib,out=...
         self.p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=open(self.dir + '/qemu.log', 'w'))
         self.s = socket.socket(socket.AF_UNIX)
         for _ in range(200):

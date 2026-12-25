@@ -24,6 +24,7 @@
 
 #include <stdint.h>
 #include "gpu.h"
+#include "gpu_unai_nano.h"
 #include "../gpulib/gpu_vram.h"
 
 // Header shared between both standalone gpu_unai (gpu.cpp) and new
@@ -237,7 +238,25 @@ static inline s32 GPU_DIV(s32 rs, s32 rt)
 }
 
 // 'Unsafe' version of above that doesn't check for div-by-zero
+#if NANO_UNAI_FASTDIV
+// NANO_UNAI_FASTDIV: a reciprocal table replaces the libgcc divide (72 instructions here, no divide
+// instruction on this CPU) for small divisors, i.e. the polygon edge slopes (y differences). The result is
+// the same as C `/` for |n| < 2^21 and 1 <= |d| < 2048 (checked for every pair, tools/insncount/fastdiv_test.c);
+// anything else goes to the real divide.
+extern u32 nano_fdiv_recip[2048];
+static inline s32 nano_fdiv(s32 n, s32 d)
+{
+	u32 un = n < 0 ? -(u32)n : (u32)n, ud = d < 0 ? -(u32)d : (u32)d;
+	if (__builtin_expect(un < (1u << 21) && ud - 1u < 2047u, 1)) {
+		u32 q = ud == 1 ? un : (u32)(((u64)un * nano_fdiv_recip[ud]) >> 32);
+		return ((n ^ d) < 0) ? -(s32)q : (s32)q;
+	}
+	return n / d;
+}
+#define GPU_FAST_DIV(rs, rt) nano_fdiv((signed)(rs), (signed)(rt))
+#else
 #define GPU_FAST_DIV(rs, rt) ((signed)(rs) / (signed)(rt))
+#endif
 
 // warning: gpu_arm.S asm uses this struct, update the asm if you change this
 struct gpu_unai_inner_t {

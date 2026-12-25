@@ -261,3 +261,47 @@ Added: the Debug exit page's `secs ... idle` line now ends with `log oA sB wC`: 
 good, 99 never tried, negative failed), B the last store result (0 good), C the writes made. One photo of that
 page after a Debug run settles which case it is.
 
+
+## Counting instructions instead of guessing (2026-12-25, NanoEmu)
+
+`tools/insncount/` is a QEMU plugin that counts the ARM instructions NanoEmu runs, per translation block;
+`report.py` maps them to function names in the core's ELF. NanoEmu's timing means nothing, but its instruction
+counts are exact for the real ARM code, so it ranks routines. Build once with `make -C tools/insncount`; the
+benchmarks pass `-plugin` through `SAVETEST_QEMU_ARGS` (hook in `tools/savetest/run.py`) and dump a window by
+creating `PREFIX.dump`.
+
+**PS1 (`ps1bench.py`)**: a made-up MIPS program draws one synthetic scene over and over (clear, 40 flat and 40
+gouraud triangles, flat/gouraud/semi-transparent quads, 15/8/4 bit textured triangles and quads, 100 sprites,
+large triangles) with the UNAI renderer, while 8 SPU voices play with reverb. Where the CPU instructions go
+(about 6.2e9 in a 10 s window, UNAI only, so the MBX's CPU-side work is not in it):
+
+| share | routine |
+|---|---|
+| 10.5% | `poly_8bp_lgd0m0std_asm` (already ARM asm) |
+| 10.0% | `gpuDrawPolyGT8` (C, per-scanline setup around the asm spans) |
+| 9.0% | `__divsi3`, the libgcc software divide (no divide instruction on this CPU), about 72 instructions a call |
+| 8.2% | `gpuDrawPolyG8` |
+| 6.9% | `gpuDrawPolyFT8` |
+| 5.8% | `gpuPolySpanFn<225>` |
+| 5.3% | `poly_utx_g1d0m0std_asm` |
+| the rest | the other asm span routines, `jump_handler_write32` 2%, `memcpy` 2%, GPU fill 1.8%, `renderer_do_cmd_list` 1.9% |
+
+The SPU (`do_samples`, `mix_chan_rvb`, `decode_block`) is under 1% in this test, so the audio is not where PS1 time goes.
+The scene is small-polygon heavy, so the divide share is higher than it would be in a game with big polygons.
+
+**Candidate 1, `NANO_UNAI_FASTDIV` (off by default, `plugins/gpu_unai/gpu_unai_nano.h`)**: the polygon edge slopes
+(`GPU_FAST_DIV`) use a 2048-entry reciprocal table (8 KB, filled in `renderer_init`) for divisors below 2048 and
+dividends below 2^21, and the real divide otherwise. Proven equal to C `/` for every pair in that range, both signs
+(`tools/insncount/fastdiv_test.c`, 1.7e10 cases, 0 wrong), and the picture of the same 20 scenes is byte-identical
+in NanoEmu with the flag on and off. Instructions per scene: the whole core goes from 32539 to 30176 per
+`gpuDrawPolyG8` call (-7.3%); divide calls drop from 40.8 to 1.8 per such polygon. What is NOT measured: the real
+cycle cost on the iPod (cache pressure of the 8 KB table), so it stays off until timed. To try it, build the
+library with `-DNANO_UNAI_FASTDIV=1` (or change the default in `gpu_unai_nano.h`); only effective when the UNAI
+renderer draws (renderer.txt `cpu`, or auto on the CPU side).
+
+**N64 (`n64bench.py`)**: a cartridge hands an RDP list (shaded and flat triangles, fill rectangles) to the RDP once a
+frame. Result: NanoEmu has no MBX, so the core falls back to the software RDP (rokuyon) and that is what was
+profiled, not the shipped gles2n64/MBX path. In that fallback `RDP::drawPixel` is 21%, and a software divide
+(`__udivsi3`) 27% (18M calls for 11M pixels), the rest is the test's own wait on the VI line counter (not
+a real cost). The shipped path, the RSP HLE and the audio ucode could not be measured: they need either the MBX
+or a real game's microcode. So for N64 there is no ranking of what runs on the iPod, and nothing was changed.

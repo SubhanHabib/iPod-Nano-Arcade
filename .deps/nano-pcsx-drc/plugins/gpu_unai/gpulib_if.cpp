@@ -60,8 +60,15 @@
 #define IS_OLD_RENDERER() false
 #endif
 
+#if NANO_UNAI_FASTDIV
+u32 nano_fdiv_recip[2048];
+#endif
+
 int renderer_init(void)
 {
+#if NANO_UNAI_FASTDIV
+  for (u32 d = 2; d < 2048; d++) nano_fdiv_recip[d] = (u32)(((1ull << 32) + d - 1) / d);
+#endif
   memset((void*)&gpu_unai, 0, sizeof(gpu_unai));
   gpu_unai.vram = (le16_t *)gpu.vram;
 

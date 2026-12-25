@@ -11,4 +11,10 @@
 #define NANO_UNAI_ASM_G8 1
 #endif
 
+/* 1 = reciprocal table for the small-divisor polygon divides (see gpu_unai.h). Same output; off by default
+ * until it has been timed on the iPod. */
+#ifndef NANO_UNAI_FASTDIV
+#define NANO_UNAI_FASTDIV 0
+#endif
+
 #endif
