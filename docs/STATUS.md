@@ -305,3 +305,16 @@ profiled, not the shipped gles2n64/MBX path. In that fallback `RDP::drawPixel` i
 (`__udivsi3`) 27% (18M calls for 11M pixels), the rest is the test's own wait on the VI line counter (not
 a real cost). The shipped path, the RSP HLE and the audio ucode could not be measured: they need either the MBX
 or a real game's microcode. So for N64 there is no ranking of what runs on the iPod, and nothing was changed.
+
+**Candidate 2, `PS1_FAST_PICTURE_COPY` (off by default, `GLUEFLAGS=-DPS1_FAST_PICTURE_COPY=1`, `engine/glue.c`)**: the
+core copies the 320x240 picture (153600 bytes) every frame with `memcpy`, and this libc (newlib-nano) copies by
+byte: 921,600 instructions a frame in NanoEmu, 2% of the whole synthetic run. With an ldm/stm loop it is about 19,000
+(the rest of `video()` included). Same bytes (the picture of 20 scenes is identical, md5 equal). Not timed on the
+iPod; at 18 fps the saving is 17M instructions a second, which should be a few percent of the CPU.
+
+What the ranking left alone: the ARM asm span routines (already asm, and each is per-pixel work), the per-scanline C in
+`gpuDrawPoly*` (about 60 instructions a scanline, nothing obviously wasteful), `blit` (already restructured for the
+uncached panel, 8 instructions a pixel), the SPU (<1%). `jump_handler_write32` at 2% is the test's own
+one-word-at-a-time GPU writes, not a real cost (games use DMA). The CPU emulation (dynarec, GTE) is not in this
+test at all: it needs a game's code.
+

@@ -292,13 +292,28 @@ static bool environment(unsigned cmd, void *value) {
     default: return false;
     }
 }
+/* PS1_FAST_PICTURE_COPY=1: the picture copy below (153600 bytes a frame) as ldm/stm, 32 bytes a loop. The libc
+   here is newlib-nano, whose memcpy is a byte loop: 920K instructions a frame in NanoEmu, about 6 a byte
+   (tools/insncount); this is about 0.3. Same bytes. Off by default until timed on the iPod. */
+#ifndef PS1_FAST_PICTURE_COPY
+#define PS1_FAST_PICTURE_COPY 0
+#endif
+#if PS1_FAST_PICTURE_COPY
+static void copy32(void *d, const void *s, size_t bytes) {   /* bytes: a multiple of 32; both 4-byte aligned */
+    asm volatile("1: ldmia %1!, {r2-r9}\n\tstmia %0!, {r2-r9}\n\tsubs %2, %2, #32\n\tbne 1b"
+                 : "+r"(d), "+r"(s), "+r"(bytes) : : "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "memory", "cc");
+}
+#define PICTURE_COPY(d, s, n) ((((uintptr_t)(d) | (uintptr_t)(s)) & 3u) == 0 && ((n) & 31u) == 0 ? copy32(d, s, n) : (void)memcpy(d, s, n))
+#else
+#define PICTURE_COPY(d, s, n) ((void)memcpy(d, s, n))
+#endif
 static void video(const void *data, unsigned w, unsigned h, size_t pitch) {
     if (!data || !w || !h || pitch < w * 2u) return;
     ++video_frames;
-    if (w == 320 && h == 240 && pitch == 640) memcpy(picture, data, sizeof(picture));
+    if (w == 320 && h == 240 && pitch == 640) PICTURE_COPY(picture, data, sizeof(picture));
     else for (unsigned y = 0; y < 240; y++) {
         const uint16_t *row = (const uint16_t *)((const uint8_t *)data + (y * h / 240) * pitch);
-        if (w == 320) memcpy(picture + y * 320, row, 640);
+        if (w == 320) PICTURE_COPY(picture + y * 320, row, 640);
         else for (unsigned x = 0; x < 320; x++) picture[y * 320 + x] = row[x * w / 320];
     }
     if (!has_picture)
