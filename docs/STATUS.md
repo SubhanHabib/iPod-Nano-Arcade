@@ -220,5 +220,31 @@ once; `--smc` adds `<disc>.smc`; `--build` picks another core build dir. Results
      are never stored if the next read is in another block (after a call or branch). RTPS/RTPT/NC* happened to
      survive. The interpreter's output matches a Python model of OP and SQR exactly; the dynarec's does not.
   With both hacks off, dynarec = interpreter on all 93 runs.
-- Not tested: interrupt timing (needs a real game's pace), the `drc_gte_exact` per-game path (it is
-  the same as hacks off for that game).
+- Interrupt timing, from the code only (no game pace to test with). `psxclock` 57 gives `cycle_multiplier`
+  10000/57 = 175, which is `CYCLE_MULT_DEFAULT`, so events are not sped up. `icache_emulation` off and
+  `nostalls` only drop cache and memory wait cycles. A game that polls a device with a loop-count timeout
+  could see a difference, but nothing in the code points at one for Gran Turismo. `-DNANO_DRC_HACKS_OFF=4`
+  (nostalls back on) is the A/B if wanted.
+- Not tested: the `drc_gte_exact` per-game path (it is the same as hacks off for that game).
+- **Black-race logging (not run on the device).** With Debug info on, each stall block in
+  `/Data/PS1/debug.log` and the report now also has a `gpu status` line (GPU status register and its
+  display-blanked bit, display size and source, draw area E3/E4/E5, and how many of 1200 VRAM samples in the
+  display rectangle are non-zero) and the renderer's prims/draws/scenes/CPU-command counts. If the race stays
+  black this tells whether the game never draws (prims 0), draws but blanks the display (blank 1), or draws
+  and shows (vram lit high but the picture is black). Compiled only; the stall path has not been run.
+
+## `/Data/PS1/debug.log` empty (from the code, 2026-12-25)
+
+What the code does: the file is written only with Debug info on, only if `/Data/PS1/debug.log` exists as a
+zero-filled 32768-byte file (`ns_save_open` refuses any other size), at a stall (no new picture for 2 s, or
+black for 5 s, after 120 frames) and once on Home (`DLOG_ON && dlog_state >= 0`, so Home alone writes it even with
+no stall). A write is a NanoOS journal append (`ns_save_store`, the same path as the native saves), which
+needs `g->io.program`, a writable (not read-only, not recovered) mount, and the file's 8 sectors at distinct
+addresses. So an unchanged file means one of: Debug info was off for that run; the run was left by a crash or
+power-off, not Home; the file was not exactly 32768 bytes (the report then says `DLOG missing`); the store
+failed (`dlog_state` goes to -1 and the report says `DLOG store rc/us`); or the Mac reads the file's old
+sectors (the journal write has not been verified from a Mac read on any console yet, saves included).
+Added: the Debug exit page's `secs ... idle` line now ends with `log oA sB wC`: A the open result (0 or 1
+good, 99 never tried, negative failed), B the last store result (0 good), C the writes made. One photo of that
+page after a Debug run settles which case it is.
+

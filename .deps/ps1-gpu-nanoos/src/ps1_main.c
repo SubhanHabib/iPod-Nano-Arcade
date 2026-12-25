@@ -389,6 +389,7 @@ static void loading(const char *name) { ui_message("PlayStation", name, "Loading
 static char dlog_head[640], dlog_first[DLOG_BLOCK], dlog_last[DLOG_BLOCK], dlog_out[640 + 2u * DLOG_BLOCK + 64u];
 static int dlog_state;   /* 0 not opened, 1 open, -1 missing or failed */
 static unsigned dlog_writes, dlog_seq;
+static int dlog_open_rc = 99, dlog_store_rc = 99;   /* 99 = not tried; shown on the Debug exit page */
 static void dlog_cat(char *d, unsigned cap, const char *s) { unsigned n = (unsigned)strlen(d); while (*s && n + 1 < cap) d[n++] = *s++; d[n] = 0; }
 static void dlog_num(char *d, unsigned cap, uint32_t v) { char t[12]; int k = 0; do t[k++] = (char)('0' + v % 10u); while (v /= 10u); char o[12]; int j = 0; while (k) o[j++] = t[--k]; o[j] = 0; dlog_cat(d, cap, o); }
 /* why: "stall" or "exit"; secs: play time; quiet: ms since the last new picture */
@@ -401,11 +402,13 @@ static void dlog_block(char *b, const char *why, uint32_t secs, uint32_t quiet, 
     uint32_t g[PS1GPU_STATS]; ps1gpu_stats(g);
     dlog_cat(b, DLOG_BLOCK, "renderer "); dlog_cat(b, DLOG_BLOCK, g[10] ? "fault->cpu" : gpu_state);
     dlog_cat(b, DLOG_BLOCK, " mbx frames "); dlog_num(b, DLOG_BLOCK, g[39]); dlog_cat(b, DLOG_BLOCK, " unai frames "); dlog_num(b, DLOG_BLOCK, g[66]);
+    dlog_cat(b, DLOG_BLOCK, " prims "); dlog_num(b, DLOG_BLOCK, g[0]); dlog_cat(b, DLOG_BLOCK, " draws "); dlog_num(b, DLOG_BLOCK, g[1]); dlog_cat(b, DLOG_BLOCK, " scenes "); dlog_num(b, DLOG_BLOCK, g[2]);
+    dlog_cat(b, DLOG_BLOCK, " cpu cmds "); dlog_num(b, DLOG_BLOCK, g[4]);
     dlog_cat(b, DLOG_BLOCK, " faults "); dlog_num(b, DLOG_BLOCK, g[10]); dlog_cat(b, DLOG_BLOCK, " retries "); dlog_num(b, DLOG_BLOCK, g[38]); dlog_cat(b, DLOG_BLOCK, "\n");
 }
 static void dlog_write(void) {
     if (dlog_state < 0 || dlog_writes >= 60u) return;
-    if (!dlog_state) dlog_state = nano_fs_save_open(DLOG_PATH, 0x50533144u /* PS1D */, 1u) >= 0 ? 1 : -1;
+    if (!dlog_state) { dlog_open_rc = nano_fs_save_open(DLOG_PATH, 0x50533144u /* PS1D */, 1u); dlog_state = dlog_open_rc >= 0 ? 1 : -1; }
     if (dlog_state < 0) { text("\nDLOG missing " DLOG_PATH); publish(); return; }
     dlog_out[0] = 0;
     dlog_cat(dlog_out, sizeof dlog_out, "PS1LOG seq "); dlog_num(dlog_out, sizeof dlog_out, ++dlog_seq); dlog_cat(dlog_out, sizeof dlog_out, "\n");
@@ -414,6 +417,7 @@ static void dlog_write(void) {
     dlog_cat(dlog_out, sizeof dlog_out, "END\n");
     uint32_t t = A->usec();
     int rc = nano_fs_save_store(dlog_out, (uint32_t)strlen(dlog_out));
+    dlog_store_rc = rc;
     ++dlog_writes;
     text("\nDLOG store rc/us "); word((uint32_t)rc); word(A->usec() - t); publish();
     if (rc) dlog_state = -1;   /* a failed store needs a fresh mount: stop */
@@ -788,7 +792,9 @@ int nano_example_main(const struct nanoos_api *api) {
         { uint32_t bl = blits ? blits : 1u;
           q = sl[6]; S(q, " clear "); MS(q, clear_sum / bl); S(q, " pad "); MS(q, pad_sum / bl); S(q, " present "); MS(q, present_sum / bl);
           S(q, " flush "); D(q, ps1_drc_flushes); *q = 0; }
-        q = sl[7]; S(q, "secs "); D(q, secs); S(q, "  idle "); D(q, tot ? (uint32_t)((uint64_t)idle_sum / 10u / tot) : 0u); S(q, "%"); *q = 0;
+        q = sl[7]; S(q, "secs "); D(q, secs); S(q, "  idle "); D(q, tot ? (uint32_t)((uint64_t)idle_sum / 10u / tot) : 0u); S(q, "%");
+        /* device log: open rc (0 or 1 = file ok, 99 = never tried, <0 = failed), store rc, writes */
+        S(q, "  log o"); { int o_ = dlog_open_rc; if (o_ < 0) { *q++ = '-'; o_ = -o_; } D(q, (uint32_t)o_); } S(q, " s"); { int o_ = dlog_store_rc; if (o_ < 0) { *q++ = '-'; o_ = -o_; } D(q, (uint32_t)o_); } S(q, " w"); D(q, dlog_writes); *q = 0;
         {   /* the last 15 seconds before Menu: the race, without menus and loading */
             uint32_t now = A->usec(), k = rn > 15u ? (rn - 15u) & 15u : 0u;
             uint32_t t0 = rn ? r_t[k] : started, b0 = rn ? r_b[k] : 0u, f0 = rn ? r_f[k] : 0u, i0 = rn ? r_i[k] : 0u, e0 = rn ? r_e[k] : 0u;

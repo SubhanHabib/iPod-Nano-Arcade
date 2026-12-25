@@ -514,6 +514,17 @@ unsigned ps1_core_diag(char *out, unsigned cap) {
     if (!cap) return 0;
     out[0] = 0;
     P("video %u picture %d disc win %u err %u interp %d smcfile %d\n", (unsigned)video_frames, (int)has_picture, (unsigned)disc_windows, (unsigned)disc_errors, (int)use_interp, (int)smc_file);
+    {   /* GPU front: status (bit 23 = display blanked), display source and size, draw area (E3/E4), and VRAM lit samples in the display rectangle */
+        extern struct ps1_gpu_peek { uint32_t regs[16]; uint16_t *vram; uint32_t status, gp0, ex_regs[8]; struct { short hres, vres, x, y, w, h, x1, x2, y1, y2, src_x, src_y; } screen; } gpu;
+        extern const unsigned gpulib_vram_pitch __attribute__((weak));
+        unsigned pitch = &gpulib_vram_pitch ? gpulib_vram_pitch : 1024u, lit = 0, n_ = 0;
+        if (gpu.vram) for (unsigned y = 0; y < 240u; y += 8u) for (unsigned x = 0; x < 320u; x += 8u) {
+            unsigned vx = ((unsigned)gpu.screen.src_x + x) & 1023u, vy = ((unsigned)gpu.screen.src_y + y) & 511u;
+            ++n_; lit += gpu.vram[vy * pitch + vx] != 0;
+        }
+        P("gpu status %08x blank %d res %dx%d src %d,%d ex %06x %06x %06x vram lit %u/%u\n", (unsigned)gpu.status, (int)(gpu.status >> 23 & 1u), (int)gpu.screen.hres, (int)gpu.screen.vres,
+          (int)gpu.screen.src_x, (int)gpu.screen.src_y, (unsigned)gpu.ex_regs[3] & 0xffffffu, (unsigned)gpu.ex_regs[4] & 0xffffffu, (unsigned)gpu.ex_regs[5] & 0xffffffu, lit, n_);
+    }
     P("dma starts"); for (unsigned i = 0; i < 7; ++i) P(" %u:%u", i, (unsigned)dma_n[i]);
 #ifdef NANO_DRC
     { extern uint32_t ps1_icache_flushes, ps1_drc_flushes; P(" icflush %u drcflush %u", (unsigned)ps1_icache_flushes, (unsigned)ps1_drc_flushes); }
