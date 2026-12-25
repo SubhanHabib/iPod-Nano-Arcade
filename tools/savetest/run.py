@@ -113,7 +113,7 @@ class Emu:
         return newest(self.mem(*self.at['/Data/ArcadeSaves.bin']), path)
 
     def home(self):
-        self.qmp('human-monitor-command', **{'command-line': 'sendkey h 800'})
+        self.qmp('human-monitor-command', **{'command-line': 'sendkey h ' + os.environ.get('SAVETEST_HOME_MS', '800')})
 
     def shot(self, name):
         self.qmp('screendump', filename=f'{self.dir}/{name}.ppm'); time.sleep(0.3)

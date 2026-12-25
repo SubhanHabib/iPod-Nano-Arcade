@@ -95,6 +95,12 @@ Rules for this repo:
     at 800 ms (Game Boy: 0 of 12 at 60 ms). The game just runs on and the save is not affected.
     `run.py` therefore holds Home for 800 ms. Likely cause: the N64 loop reads input only between
     slices of emulation. Not checked on the iPod, or whether it is older than the saves work.
+    2026-12-25: cause confirmed in the code: the loop reads Home once per picture, and a picture can
+    take 50 ms or more (Game Boy reads it every 16 ms). `N64_HOME_POLL=1` (off by default, build with
+    `CPPFLAGS=-DN64_HOME_POLL=1`) also reads it every 8 ms inside the slice. It compiles, but NanoEmu
+    cannot show it matters: the test games run so fast that old and new both passed 18 of 18 presses at
+    60 ms (new 17 of 18 at 20 ms, old 18 of 18), so the earlier 9 of 36 misses did not reproduce. Its cost
+    on the iPod is not measured. `SAVETEST_HOME_MS` sets how long `run.py` holds Home (default 800).
   - Launcher, front end and cores must be updated together. The kernel is unchanged (06b4afd6).
     Built into `build/stage-stable` and `build/stage-beta`; the 1.1 trees are in
     `build/stage-*.prev-1.1` on the owner's Mac, and the 1.1 zips do not have saves.

@@ -4,6 +4,9 @@
  * and an FPS readout. Home quits back to NanoOS. No sound.
  * A report goes to the RAM mirrors (exported by the next NanoOS launch). */
 #include "nano_app.h"
+#ifndef N64_HOME_POLL
+#define N64_HOME_POLL 0
+#endif
 #include "nano_fs.h"
 #include "nano_heap.h"
 #include "report.h"
@@ -698,7 +701,19 @@ int nano_example_main(const struct nanoos_api *api) {
         n64_out_fb = out_fb;
 #endif
         uint32_t a = A->usec(), p0 = n64_pictures;
+#if N64_HOME_POLL   /* off by default: Home is also read inside the slice (every 8 ms at most). A picture can
+                      take 50 ms or more, so a short press between two reads is missed. Not shown to matter in
+                      NanoEmu, and its cost on the iPod is not measured */
+        uint32_t hp = a; int home_seen = 0;
+        while (n64_pictures == p0 && !n64_error && A->usec() - a < 40000u) {
+            n64_step(4096);
+            uint32_t hn = A->usec();
+            if (hn - hp >= 8000u) { hp = hn; if (A->input_poll && (A->input_poll() & NGAME_HOME)) { home_seen = 1; break; } }
+        }
+        if (home_seen) break;
+#else
         while (n64_pictures == p0 && !n64_error && A->usec() - a < 40000u) n64_step(4096);
+#endif
         uint32_t b = A->usec();
         emu_us += b - a; ++slices;
         if (n64_error) break;
