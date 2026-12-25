@@ -233,6 +233,19 @@ once; `--smc` adds `<disc>.smc`; `--build` picks another core build dir. Results
   black this tells whether the game never draws (prims 0), draws but blanks the display (blank 1), or draws
   and shows (vram lit high but the picture is black). Compiled only; the stall path has not been run.
 
+## PS1 renderer showing 0% on the MBX in Crash (from the code, 2026-12-25)
+
+In auto mode (`ps1_gpu.c`, `ps1gpu_frame`) the MBX is home at start, the first probe of unai comes after 30
+frames, and a renderer only takes over when its probe average is cheaper than home by 1/16 plus 0.2 ms. A probe
+of the MBX used to be ended as lost on **one** frame slower than 4x home + 8 ms; the first MBX frame of a probe
+is cold (texture uploads), so it was lost nearly every time and the game stayed on unai: a share near 0%, with
+`sw 0`. That rule was changed to the average of 2 or more counted frames in 030f39d (2026-12-12 21:20), which is
+before the 22:53 install, so the build on the iPod should no longer do this. Not proven: NanoEmu's MBX is too
+slow and there is no Crash data here to show the share. What settles it on the iPod is the Debug exit page,
+line `gpu auto N% sw S c/g A/B f F r R p P/L` (N the share of frames on the MBX, S the switches, A/B the last
+probe in ms for unai/MBX, F faults, P probes of which L were stopped early). If N is still about 0 with L
+close to P, the lost rule still triggers; `PS1_FORCE_GPU=1` (MBX only) gives the A/B speed.
+
 ## `/Data/PS1/debug.log` empty (from the code, 2026-12-25)
 
 What the code does: the file is written only with Debug info on, only if `/Data/PS1/debug.log` exists as a
