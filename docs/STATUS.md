@@ -360,16 +360,19 @@ test at all: it needs a game's code.
   NanoEmu, cause not found (the hang is inside the program or the core's CD emulation; it also hangs the
   interpreter run), so it is parked behind the flag. It uses the same `Clear` call as GPU DMA, but it is a different
   path, so this stays an open gap.
-- *GBA (gpSP) instruction counts (`tools/insncount/gbabench.py`, cartridge `gbabench.c`).* Tile-game scene
-  (4 backgrounds, 128 sprites, blending, DirectSound): per emulated frame about 9M host instructions; the
-  picture blit (`blit` in `gba_main.c`, 240x160 to 360x240, 21 instructions per output pixel) was the biggest single
-  item at about 25% (2.3M per frame), then `render_scanline_text` 21%, `render_object` 11%, the dynarec code 10%,
-  blending 7%. New: `GBA_FAST_BLIT=1` (off by default, `CPPFLAGS=-DGBA_FAST_BLIT=1`, code in `src/gba_blit.h`):
-  same pixels (checked on the host against the old code with `tools/insncount/gbablit_test.c`, 40 rounds, whole
-  framebuffer), 2.25 times fewer colour conversions because the 1.5x scale repeats source columns and rows. The blit
-  drops to about 0.65M instructions per frame, so about 1.7M fewer per frame, roughly a third of the core's work in
-  this scene. What the iPod does with that depends on cache and bus behaviour that instruction counts do not
-  show: the blit time is the `blit` number on the Debug speed page.
+- *GBA (gpSP) instruction counts (`tools/insncount/gbabench.py`, cartridge `gbabench.c`).* Two scenes, counted in
+  NanoEmu per emulated frame (window total divided by frames, frames = scanline runs / 160). Tile game (4
+  backgrounds, 128 sprites, blending, DirectSound): about 6.4M host instructions a frame, of which the picture blit
+  (`blit` in `gba_main.c`, 240x160 to 360x240, about 1.6M) is 25%, `render_scanline_text` 21%, `render_object` 11%,
+  the dynarec code 10%, blending 7%. Bitmap scene (mode 4, heavy game logic, 3.6M a frame): the blit is 47%.
+  New: `GBA_FAST_BLIT=1` (off by default, `CPPFLAGS=-DGBA_FAST_BLIT=1`, code in `src/gba_blit.h`): same pixels
+  (checked on the host against the old code with `tools/insncount/gbablit_test.c`, 40 rounds, whole framebuffer),
+  2.25 times fewer colour conversions because the 1.5x scale repeats source columns and rows. Blit about 1.6M down
+  to about 0.45M a frame; whole frame in the tile scene 6.4M down to 4.2M, 35% fewer instructions. This is the
+  largest instruction saving found so far. What the iPod does with it depends on cache and bus behaviour that
+  instruction counts do not show (the picture buffer is read from cached RAM, the framebuffer is written in
+  column order as before): read the `blit` number on the Debug speed page. Device builds of both in
+  `build/test-builds/GBA-A-base` and `GBA-B-fastblit` (not in git).
 - *SNES (snes9x2002) instruction counts (`tools/insncount/snesbench.py`, a made-up 65816 cartridge assembled by the
   script itself: mode 1, three backgrounds with random tiles, 128 sprites, colour math, DMA and per-frame logic).*
   Per emulated frame about 7.2M host instructions plus the front end. Ranking: tile drawing (`DrawTile16`,

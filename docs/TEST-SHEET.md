@@ -19,7 +19,16 @@ normal state, so turn it off again afterwards.
 | N64-A-base | Nothing (same as installed) | Mario Kart 64 | Race 30 s. Read `G` (was 18-21) and `cpu`. |
 | N64-B-homepoll | Home button is also read every 8 ms inside the emulation slice | Mario Kart 64 | Race 30 s, same place: `G` should be the same as A. Then tap Home briefly, 20 times, and say how many were missed (A can miss a short press). |
 
+A fifth build, for the Game Boy Advance core (it goes in `/Apps/Data/Arcade/gba/game.bin`, same folder as the
+installed GBA core, not into ArcadeBeta):
+
+| Build | What changed | Game | What to do |
+|---|---|---|---|
+| GBA-A-base | Nothing (same as installed, with saves) | Any GBA game with a lot of scrolling | Play 30 s. Read `emu` and `blit` on the speed page after quitting. |
+| GBA-B-fastblit | The 240x160 picture is converted to the iPod's screen with about a quarter of the work | Same game, same place | Same 30 s. `blit` should drop clearly and the picture must look exactly the same; if it does not, leave it off. |
+
 What each one would tell us:
+
 
 - **GT:** Gran Turismo is already on the exact-GTE and strict-SMC lists, so there is no separate build to try; the
   stall log shows whether the hacks really were off for it. If the race stays black with `prims 0`, the game never
@@ -28,6 +37,8 @@ What each one would tell us:
   about 900,000 fewer instructions a frame in the picture copy. Whether that is visible in fps on the device is
   exactly what the test measures. If nothing changes in `G`, nothing is lost: leave it off.
 - **N64-B:** only about the Home press; speed should not change.
+- **GBA-B:** the instruction counts say about 35% fewer instructions per frame in a busy scene, so this is the one
+  most likely to be visible. The picture is identical on the host for every pixel.
 
 Two cautions: these builds have not run on the device (they ran in NanoEmu with the output unchanged). Install
 them on top of the front end already on the iPod; do not mix with an older one.
