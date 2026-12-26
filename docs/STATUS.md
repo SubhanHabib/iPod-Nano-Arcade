@@ -370,4 +370,15 @@ test at all: it needs a game's code.
   drops to about 0.65M instructions per frame, so about 1.7M fewer per frame, roughly a third of the core's work in
   this scene. What the iPod does with that depends on cache and bus behaviour that instruction counts do not
   show: the blit time is the `blit` number on the Debug speed page.
+- *SNES (snes9x2002) instruction counts (`tools/insncount/snesbench.py`, a made-up 65816 cartridge assembled by the
+  script itself: mode 1, three backgrounds with random tiles, 128 sprites, colour math, DMA and per-frame logic).*
+  Per emulated frame about 7.2M host instructions plus the front end. Ranking: tile drawing (`DrawTile16`,
+  `DrawTile16Add1_2`, in total about 42%; this scene is a worst case with colour math on every layer and random
+  tiles), picture blit about 16%, 65816 CPU and SPC700 about 13%, the on-screen controls (`ap_replay`, `pad_base`)
+  about 8%. The tile renderer is already the hand-tuned ARM one of snes9x2002; the controls are already replayed
+  from recorded runs. Neither is a clear win without a risky rewrite. Tried: `SNES_FAST_BLIT=1` (off by default,
+  `CPPFLAGS=-DSNES_FAST_BLIT=1`) converts colours with three small tables instead of the shift and mask formula:
+  identical for all 65536 colours (`tools/insncount/rgbtab_test.c`), blit 1.13M down to 0.90M instructions a frame,
+  about 3% of the core's total. That is small, so there is no reason to turn it on unless the device shows a
+  difference in the `blit` number.
 

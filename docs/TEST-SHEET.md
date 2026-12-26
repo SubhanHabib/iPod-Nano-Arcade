@@ -31,3 +31,15 @@ What each one would tell us:
 
 Two cautions: these builds have not run on the device (they ran in NanoEmu with the output unchanged). Install
 them on top of the front end already on the iPod; do not mix with an older one.
+
+## Saves, and back up first
+
+All four builds include the in-game saves work (commit 695631f is earlier than the builds, and it covers every
+console). That work has **never run on a real iPod**; it only ran in NanoEmu. So:
+
+1. **Back up the iPod's `Data` folder before installing** (copy it to the Mac; do not delete anything on the iPod).
+2. Test saves first with a Game Boy game: save in the game, quit to the menu, start it again, and check the save is
+   there. Then one game on each console you care about.
+3. If anything about saves looks wrong, copy `Data/ArcadeSaves.bin` and the files next to the games off the iPod before
+   trying again, so the problem can be looked at.
+

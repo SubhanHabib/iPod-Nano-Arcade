@@ -36,7 +36,25 @@ static inline uint32_t rgb(uint32_t p) {
     uint32_t r = (p >> 11) & 31u, g = (p >> 5) & 63u, b = p & 31u;
     return 0xff000000u | (r << 19 | (r >> 2) << 16) | (g << 10 | (g >> 4) << 8) | (b << 3 | b >> 2);
 }
+#ifndef SNES_FAST_BLIT
+#define SNES_FAST_BLIT 0   /* 1: colour conversion by three small tables (same pixels, fewer instructions) */
+#endif
+#if SNES_FAST_BLIT
+static uint32_t cv_r[32], cv_g[64], cv_b[32];
+static inline uint32_t rgb_t(uint32_t p) { return cv_r[p >> 11] | cv_g[(p >> 5) & 63u] | cv_b[p & 31u]; }
+static void cv_init(void) {
+    for (uint32_t r = 0; r < 32; ++r) cv_r[r] = 0xff000000u | (r << 19 | (r >> 2) << 16);
+    for (uint32_t g = 0; g < 64; ++g) cv_g[g] = g << 10 | (g >> 4) << 8;
+    for (uint32_t b = 0; b < 32; ++b) cv_b[b] = b << 3 | b >> 2;
+}
+#endif
 static void blit(uint32_t *fb, const uint16_t *src) {
+#if SNES_FAST_BLIT
+    if (!cv_r[31]) cv_init();
+#define RGB(p) rgb_t(p)
+#else
+#define RGB(p) rgb(p)
+#endif
     /* strips of 16 columns: each source row piece is one 32-byte cache line, read once,
        and the 16 output columns are each written in memory order (fb is uncached: never read) */
     for (int x0 = 0; x0 < VW; x0 += 16) {
@@ -45,11 +63,12 @@ static void blit(uint32_t *fb, const uint16_t *src) {
         for (int y = 0; y < VH; ++y, s += SN_PITCH / 2, --o) {
             for (unsigned k = 0; k < 8; ++k) {
                 uint32_t w = s[k];
-                o[(2 * k) * 240] = rgb(w & 0xffffu);
-                o[(2 * k + 1) * 240] = rgb(w >> 16);
+                o[(2 * k) * 240] = RGB(w & 0xffffu);
+                o[(2 * k + 1) * 240] = RGB(w >> 16);
             }
         }
     }
+#undef RGB
 }
 
 /* ---------- controls (gk.land; gk.port under the picture scaled to 240 wide) ---------- */
