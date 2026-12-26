@@ -348,3 +348,16 @@ test at all: it needs a game's code.
 - *Test builds.* `docs/TEST-SHEET.md` lists four device cores (PS1 base, PS1 with both speed switches on, N64 base,
   N64 with `N64_HOME_POLL`), which game to run and which numbers to read.
 
+**Third round (2026-12-26, after midnight).**
+
+- *Code written by DMA over code that already ran (`tools/ps1diff/ps1diff.py`, new tests 14-22).* The test program
+  writes a routine with CPU stores, runs it, then replaces it (whole routine, and one instruction of it) with
+  words that go RAM -> VRAM -> RAM through GPU DMA channel 2, and runs it again, including code that had run many
+  times. Dynarec and interpreter give the same answers in all 9 cases, and the answers are the new code's. Both
+  the default build and the exact-GTE build were run (the dynarec calls `psxCpu->Clear` after every DMA that
+  writes RAM: GPU, SPU, MDEC and CD in `psxdma.c`, `mdec.c`, `cdrom.c`). CD DMA (channel 3) itself is **not**
+  tested: a version that reads a disc sector with raw CD controller commands (`--cd`) hangs the program in
+  NanoEmu, cause not found (the hang is inside the program or the core's CD emulation; it also hangs the
+  interpreter run), so it is parked behind the flag. It uses the same `Clear` call as GPU DMA, but it is a different
+  path, so this stays an open gap.
+

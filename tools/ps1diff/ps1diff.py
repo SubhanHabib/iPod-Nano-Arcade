@@ -21,6 +21,8 @@ NAME = b'DIFF-00000TEST'
 RES = 0x80040000          # results buffer, written to the card 128 bytes at a time
 NSEC = 128                # 128 * 128 = 16 KiB = two card blocks
 GTE_BASE = 0x4a100000
+CDLBA = 40
+CD_TEST = False           # --cd: also load code from the disc by CD DMA (hangs in NanoEmu so far, see docs/STATUS.md)
 TAB = 0x80016100          # input tables, in the exe after the file name (0x80016000)
 
 # GTE commands: name, word. (sf<<19 | mx<<17 | v<<15 | cv<<13 | lm<<10 | op)
@@ -72,7 +74,7 @@ def mfc2(rt, rd): return 0x48000000 | rt << 16 | rd << 11
 def cfc2(rt, rd): return 0x48400000 | rt << 16 | rd << 11
 
 
-def build_asm(sets):
+def build_asm(sets, cd=False):
     """Assemble with real labels: f/f2/call_f/call_f2/setregs/dump are fixed routines in the program."""
     L = []
     L += ['    lui $s0, 0x8004', '    lui $s1, 0x8001', '    ori $s1, $s1, 0x6000', '    move $s2, $s0', '    move $s3, $s0']
@@ -86,6 +88,61 @@ def build_asm(sets):
           '    sw $sp, 40($s3)', '    sw $t3, 44($s3)', '    jalr $t3', '    nop', sw(6), '    lw $v0, 0($t3)', '    nop', sw(12), '    lui $t0, 0x2402', '    ori $t0, $t0, 7', '    sw $t0, 0($t3)', '    jalr $t3', '    nop', sw(7), '    lw $v0, 0($t3)', '    nop', sw(13)]
     L += ['    lui $t3, 0x8005', '    lui $t0, 0x2402', '    ori $t0, $t0, 9', '    sw $t0, 0($t3)', '    lui $t0, 0x03e0', '    ori $t0, $t0, 8', '    sw $t0, 4($t3)', '    sw $zero, 8($t3)',
           '    jalr $t3', '    nop', sw(8), '    lui $t0, 0x2402', '    ori $t0, $t0, 10', '    sw $t0, 0($t3)', '    jalr $t3', '    nop', sw(9)]
+
+    # 4. code written by DMA (GPU DMA, VRAM round trip) over code that already ran: words 14..20
+    def st(addr, word):
+        return [f'    lui $t3, {(addr + 0x8000) >> 16 & 0xffff:#x}', f'    lui $t0, {word >> 16:#x}', f'    ori $t0, $t0, {word & 0xffff:#x}', f'    sw $t0, {addr & 0xffff if addr & 0xffff < 0x8000 else (addr & 0xffff) - 0x10000}($t3)']
+    def code8(ws):
+        return ws + [0] * (8 - len(ws))
+    LIV = lambda n: 0x24020000 | n                        # li $v0, n
+    ADD = lambda n: 0x24420000 | n                        # addiu $v0, $v0, n
+    JR, NOP = 0x03e00008, 0
+    def put(base, ws):
+        out = []
+        for i, w in enumerate(code8(ws)):
+            out += st(base + 4 * i, w)
+        return out
+    def run(i):
+        return ['    lui $t3, 0x8007', '    jalr $t3', '    nop', sw(i)]
+    def runat(base, i):
+        return [f'    lui $t3, {base >> 16:#x}', f'    ori $t3, $t3, {base & 0xffff:#x}', '    jalr $t3', '    nop', sw(i)]
+    def dma(src, dst):
+        return [f'    lui $a0, {src >> 16:#x}', f'    ori $a0, $a0, {src & 0xffff:#x}', f'    lui $a1, {dst >> 16:#x}', f'    ori $a1, $a1, {dst & 0xffff:#x}', '    bal dmacopy', '    nop']
+    G, G2, SA, SB, SP = 0x80070000, 0x80070100, 0x80071200, 0x80071000, 0x80071100
+    L += put(G, [LIV(21), JR, NOP]) + runat(G, 14)                                    # 14: 21
+    L += put(SB, [LIV(22), JR, NOP]) + dma(SB, G) + runat(G, 15) + runat(G, 16)       # 15,16: 22 (code replaced by DMA)
+    L += put(G2, [LIV(31), ADD(1), JR, NOP]) + runat(G2, 17)                          # 17: 32
+    L += put(SP, [LIV(31), ADD(100), JR, NOP]) + dma(SP, G2) + runat(G2, 18) + runat(G2, 19)   # 18,19: 131 (one instruction changed)
+    L += put(SA, [LIV(21), JR, NOP]) + runat(G, 22) + runat(G, 21) + dma(SA, G) + runat(G, 20)     # 21: hot code; 20: back to 21 after DMA
+
+    # 5. code loaded from the disc by CD DMA (channel 3) over code that already ran: words 23..26
+    def cwait(tag):
+        return [f'    li $t5, 300000', f'cw{tag}: li $t0, 1', '    sb $t0, 0x1800($t8)', '    lbu $t0, 0x1803($t8)', '    nop', '    andi $t0, $t0, 7',
+                f'    bnez $t0, cg{tag}', '    addiu $t5, $t5, -1', f'    bnez $t5, cw{tag}', '    nop', '    b cfail', '    nop',
+                f'cg{tag}: li $t0, 0x1f', '    sb $t0, 0x1803($t8)']
+    def ccmd(c, ps=()):
+        o = ['    sb $zero, 0x1800($t8)']
+        for q in ps:
+            o += [f'    li $t0, {q:#x}', '    sb $t0, 0x1802($t8)']
+        return o + [f'    li $t0, {c:#x}', '    sb $t0, 0x1801($t8)']
+    frames = CDLBA + 150
+    bcd = lambda v: v // 10 << 4 | v % 10
+    CD = ['cdread:', '    lui $t8, 0x1f80', '    move $t9, $ra', '    li $s7, 0']
+    CD += ccmd(2, [bcd(frames // 4500), bcd(frames // 75 % 60), bcd(frames % 75)]) + cwait('a')
+    CD += ccmd(6) + cwait('b') + cwait('c')
+    CD += ['    sb $zero, 0x1800($t8)', '    li $t0, 0x80', '    sb $t0, 0x1803($t8)',
+           '    lw $t0, 0x10f0($t8)', '    nop', '    lui $t1, 0', '    ori $t1, $t1, 0x8000', '    or $t0, $t0, $t1', '    sw $t0, 0x10f0($t8)',
+           '    lui $t1, 0x1fff', '    ori $t1, $t1, 0xffff', '    and $t2, $a1, $t1', '    sw $t2, 0x10b0($t8)',
+           '    lui $t0, 0x20', '    ori $t0, $t0, 0x10', '    sw $t0, 0x10b4($t8)',
+           '    lui $t0, 0x1100', '    sw $t0, 0x10b8($t8)', '    lui $t3, 0x0100',
+           '    li $t5, 200000', 'cd1: lw $t0, 0x10b8($t8)', '    nop', '    and $t0, $t0, $t3', '    beqz $t0, cd2', '    addiu $t5, $t5, -1', '    bnez $t5, cd1', '    nop', '    li $s7, 2', 'cd2:']
+    CD += ccmd(9) + cwait('d')
+    CD += ['    li $t5, 300000', 'cdr: li $t0, 1', '    sb $t0, 0x1800($t8)', '    li $t0, 0x1f', '    sb $t0, 0x1803($t8)', '    addiu $t5, $t5, -1', '    bnez $t5, cdr', '    nop',
+           '    li $v0, 1', '    or $v0, $v0, $s7', '    jr $t9', '    nop', 'cfail: li $v0, 0', '    jr $t9', '    nop']
+    G3 = 0x80072000
+    if cd:
+      L += put(G3, [LIV(41), JR, NOP]) + runat(G3, 23)                                  # 23: 41
+      L += ['    lui $a1, 0x8007', '    ori $a1, $a1, 0x2000', '    bal cdread', '    nop', sw(26)] + runat(G3, 24) + runat(G3, 25)  # 24, 25: 42 (code replaced by the disc read); 26: 1 if the read worked
     L += ['    addiu $s0, $s0, 256']
     nreg = len(DATA_IN) + len(CTRL_IN)
     for k, (name, word) in enumerate(CMDS):
@@ -117,10 +174,26 @@ def build_asm(sets):
     for n in range(32):
         L += [f'    .word {cfc2(8, n):#x}', '    nop', f'    sw $t0, {128 + n * 4}($s0)']
     L += ['    addiu $s0, $s0, 256', '    jr $ra', '    nop']
+    # dmacopy: a0 = source, a1 = destination (kseg0); 8 words, RAM -> VRAM -> RAM through GPU DMA (channel 2)
+    L += ['dmacopy:', '    lui $t8, 0x1f80', '    lw $t0, 0x10f0($t8)', '    nop', '    ori $t0, $t0, 0x0800', '    sw $t0, 0x10f0($t8)',
+          '    lui $t1, 0x1fff', '    ori $t1, $t1, 0xffff', '    lui $t3, 0x0100',
+          '    lui $t0, 0x0400', '    ori $t0, $t0, 2', '    sw $t0, 0x1814($t8)',
+          '    lui $t0, 0xa000', '    sw $t0, 0x1810($t8)', '    sw $zero, 0x1810($t8)', '    lui $t0, 1', '    ori $t0, $t0, 0x10', '    sw $t0, 0x1810($t8)',
+          '    and $t2, $a0, $t1', '    sw $t2, 0x10a0($t8)', '    lui $t0, 1', '    ori $t0, $t0, 8', '    sw $t0, 0x10a4($t8)',
+          '    lui $t0, 0x0100', '    ori $t0, $t0, 0x201', '    sw $t0, 0x10a8($t8)',
+          'dw1: lw $t0, 0x10a8($t8)', '    nop', '    and $t0, $t0, $t3', '    bnez $t0, dw1', '    nop',
+          '    lui $t0, 0x0400', '    ori $t0, $t0, 3', '    sw $t0, 0x1814($t8)',
+          '    lui $t0, 0xc000', '    sw $t0, 0x1810($t8)', '    sw $zero, 0x1810($t8)', '    lui $t0, 1', '    ori $t0, $t0, 0x10', '    sw $t0, 0x1810($t8)',
+          '    and $t2, $a1, $t1', '    sw $t2, 0x10a0($t8)', '    lui $t0, 1', '    ori $t0, $t0, 8', '    sw $t0, 0x10a4($t8)',
+          '    lui $t0, 0x0100', '    ori $t0, $t0, 0x200', '    sw $t0, 0x10a8($t8)',
+          'dw2: lw $t0, 0x10a8($t8)', '    nop', '    and $t0, $t0, $t3', '    bnez $t0, dw2', '    nop',
+          '    jr $ra', '    nop']
+    if cd:
+        L += CD
     return '\n'.join(L) + '\n'
 
 
-def disc(name, code):
+def disc(name, code, extra=None):
     """A one-file disc: code is loaded at 0x80010000 (name at +0x6000, tables from +0x6100)."""
     exe = bytearray(2048)
     exe[:8] = b'PS-X EXE'
@@ -135,9 +208,10 @@ def disc(name, code):
         b += bytes(1 - len(n) % 2)
         return bytes([len(b) + 1]) + b
     nsec = (len(exe) + 2047) // 2048
-    total = 24 + nsec + 8
+    total = max(24 + nsec + 8, max(extra or {0: 0}) + 1)
     sec = {22: rec(b'\0', 22, 2048, 1) + rec(b'\1', 22, 2048, 1) + rec(b'MAIN.EXE;1', 24, len(exe)) + rec(b'SYSTEM.CNF;1', 23, len(cnf)),
            23: cnf, 17: b'\xffCD001\1', 18: b'\1\0' + struct.pack('<IH', 22, 1) + b'\0\0', 20: b'\1\0' + struct.pack('>IH', 22, 1) + b'\0\0'}
+    sec.update(extra or {})
     pvd = bytearray(2048)
     pvd[:8] = b'\1CD001\1\0'; pvd[8:40] = b'PLAYSTATION'.ljust(32); pvd[40:72] = b'DIFFTEST'.ljust(32)
     pvd[80:88] = both('I', total); pvd[120:132] = both('H', 1) + both('H', 1) + both('H', 2048)
@@ -157,8 +231,8 @@ def disc(name, code):
             name + '.cue': f'FILE "{base}.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n'.encode()}
 
 
-def make_exe(sets, seed=1):
-    code = bytearray(carts.mips(build_asm(sets), False))
+def make_exe(sets, seed=1, cd=False):
+    code = bytearray(carts.mips(build_asm(sets, cd), False))
     assert len(code) < 0x6000, hex(len(code))
     code = code.ljust(0x6000, b'\0')
     code += b'bu00:' + NAME + b'\0'
@@ -173,7 +247,8 @@ def make_exe(sets, seed=1):
 
 def run_one(label, extra_files, build, wait, sets):
     game = '/Data/PS1/Diff test (Disc 1)'
-    files = dict(disc(game, make_exe(sets)))
+    cdcode = struct.pack('<8I', 0x2402002a, 0x03e00008, 0, 0, 0, 0, 0, 0).ljust(2048, b'\0')   # li $v0, 42; jr $ra
+    files = dict(disc(game, make_exe(sets, cd=CD_TEST), {CDLBA: cdcode}))
     files.update(extra_files)
     image = '/Apps/Data/Arcade/ps1-gpu/game.bin'
     files.update({
@@ -206,7 +281,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--build', default='build-emu-saves'); ap.add_argument('--wait', type=float, default=120)
     ap.add_argument('--smc', action='store_true'); ap.add_argument('--sets', type=int, default=3)
+    ap.add_argument('--cd', action='store_true')
     a = ap.parse_args()
+    global CD_TEST
+    CD_TEST = a.cd
     cue = '/Data/PS1/Diff test (Disc 1)'
     extra = {cue + '.smc': b'x'} if a.smc else {}
     drc, log1 = run_one('drc', dict(extra), a.build, a.wait, a.sets)
@@ -218,10 +296,11 @@ def main():
     open(f'{run.OUT}/ps1diff-{a.build}-drc.bin', 'wb').write(drc); open(f'{run.OUT}/ps1diff-{a.build}-interp.bin', 'wb').write(itp)
     d, i = words(drc), words(itp)
     names = ['smc:patched-f-no-flush(1st run)', 'smc:patched f, no flush', 'smc:again', 'smc:patched f + FlushCache', 'smc:f2 plain', 'smc:patched f2 insn 2',
-             'smc:copy on stack', 'smc:patched stack code', 'smc:fresh code', 'smc:fresh code overwritten']
+             'smc:copy on stack', 'smc:patched stack code', 'smc:fresh code', 'smc:fresh code overwritten',
+             '', '', '', '', 'dma:first run (21)', 'dma:replaced by DMA (22)', 'dma:again (22)', 'dma:before (32)', 'dma:1 insn changed (131)', 'dma:again (131)', 'dma:hot code replaced by DMA (21)', 'dma:hot, before (22)', 'dma:hot, before again (22)', 'cd:before (41)', 'cd:after disc read (42)', 'cd:again (42)', 'cd:read worked (1)']
     print('extra words:', [hex(x) for x in d[10:14]], [hex(x) for x in i[10:14]])
     print(f'{"test":34} {"dynarec":>10} {"interp":>10}')
-    for n in range(10):
+    for n in list(range(10)) + list(range(14, 27 if CD_TEST else 23)):
         print(f'{names[n]:34} {d[n]:10x} {i[n]:10x}' + ('' if d[n] == i[n] else '   <-- DIFFERENT'))
     bad = 0
     nreg = 64
