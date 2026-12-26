@@ -360,4 +360,14 @@ test at all: it needs a game's code.
   NanoEmu, cause not found (the hang is inside the program or the core's CD emulation; it also hangs the
   interpreter run), so it is parked behind the flag. It uses the same `Clear` call as GPU DMA, but it is a different
   path, so this stays an open gap.
+- *GBA (gpSP) instruction counts (`tools/insncount/gbabench.py`, cartridge `gbabench.c`).* Tile-game scene
+  (4 backgrounds, 128 sprites, blending, DirectSound): per emulated frame about 9M host instructions; the
+  picture blit (`blit` in `gba_main.c`, 240x160 to 360x240, 21 instructions per output pixel) was the biggest single
+  item at about 25% (2.3M per frame), then `render_scanline_text` 21%, `render_object` 11%, the dynarec code 10%,
+  blending 7%. New: `GBA_FAST_BLIT=1` (off by default, `CPPFLAGS=-DGBA_FAST_BLIT=1`, code in `src/gba_blit.h`):
+  same pixels (checked on the host against the old code with `tools/insncount/gbablit_test.c`, 40 rounds, whole
+  framebuffer), 2.25 times fewer colour conversions because the 1.5x scale repeats source columns and rows. The blit
+  drops to about 0.65M instructions per frame, so about 1.7M fewer per frame, roughly a third of the core's work in
+  this scene. What the iPod does with that depends on cache and bus behaviour that instruction counts do not
+  show: the blit time is the `blit` number on the Debug speed page.
 

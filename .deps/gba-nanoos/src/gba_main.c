@@ -50,20 +50,13 @@ static void wait_ready(void) {
 }
 static void present(void) { if (A->dcache_clean) A->dcache_clean(); A->lcd_present(); A->lcd_service(); }
 
+#ifndef GBA_FAST_BLIT
+#define GBA_FAST_BLIT 0
+#endif
 #define OX 36   /* 360x240 picture centred on 432 */
 static uint16_t col_src[360];
 static uint16_t row_src[240];
-static void blit(uint32_t *fb, const uint16_t *src) {
-    for (unsigned ox = 0; ox < 360; ++ox) {
-        uint32_t *out = fb + (OX + ox) * 240 + 239;   /* y = 0 */
-        const uint16_t *s = src + col_src[ox];
-        for (unsigned oy = 0; oy < 240; ++oy) {
-            uint32_t p = s[row_src[oy] * 240u];
-            uint32_t r = (p >> 11) & 31u, g = (p >> 5) & 63u, b = p & 31u;
-            *out-- = 0xff000000u | (r << 19 | (r >> 2) << 16) | (g << 10 | (g >> 4) << 8) | (b << 3 | b >> 2);
-        }
-    }
-}
+#include "gba_blit.h"
 static void put(uint32_t *fb, int x, int y, uint32_t c) { if ((unsigned)x < 432u && (unsigned)y < 240u) fb[x * 240 + 239 - y] = c; }
 static void ring(uint32_t *fb, int cx, int cy, int r, uint32_t c) {
     for (int a = -r; a <= r; ++a) {
